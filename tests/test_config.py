@@ -1,0 +1,42 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from memebot import config
+
+
+class TestDotenv(unittest.TestCase):
+    def test_load_dotenv_sets_missing_vars(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text(
+                "TEST_DOTENV_KEY=valeur123\n# commentaire\nAUTRE=42\nVIDE=\n",
+                encoding="utf-8",
+            )
+            os.environ.pop("TEST_DOTENV_KEY", None)
+            os.environ.pop("AUTRE", None)
+            os.environ.pop("VIDE", None)
+            config._load_dotenv(env_file)
+            self.assertEqual(os.environ["TEST_DOTENV_KEY"], "valeur123")
+            self.assertEqual(os.environ["AUTRE"], "42")
+            self.assertEqual(os.environ["VIDE"], "")
+            os.environ.pop("TEST_DOTENV_KEY", None)
+            os.environ.pop("AUTRE", None)
+            os.environ.pop("VIDE", None)
+
+    def test_load_dotenv_does_not_override_existing(self):
+        os.environ["TEST_DOTENV_KEEP"] = "originale"
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text('TEST_DOTENV_KEEP="modifiee"\n', encoding="utf-8")
+            config._load_dotenv(env_file)
+            self.assertEqual(os.environ["TEST_DOTENV_KEEP"], "originale")
+            os.environ.pop("TEST_DOTENV_KEEP", None)
+
+    def test_missing_file_is_ignored(self):
+        config._load_dotenv(Path("/nonexistent/.env"))  # ne doit pas lever d'erreur
+
+
+if __name__ == "__main__":
+    unittest.main()

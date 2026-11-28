@@ -1,5 +1,31 @@
 import os
 from dataclasses import dataclass
+from pathlib import Path
+
+
+def _load_dotenv(path=None) -> None:
+    """Charge un fichier .env (lignes KEY=VALUE) dans os.environ.
+
+    Sans jamais écraser une variable déjà définie dans l'environnement réel.
+    Appelé automatiquement à l'import : le fichier .env à la racine du projet
+    est donc lu au démarrage, le token n'étant jamais écrit dans le code.
+    """
+    candidates = [path] if path is not None else [Path(".env"), Path(__file__).resolve().parent.parent / ".env"]
+    for candidate in candidates:
+        if candidate is not None and Path(candidate).is_file():
+            for line in Path(candidate).read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                key = key.strip()
+                value = value.strip().strip('"').strip("'")
+                if key and key not in os.environ:
+                    os.environ[key] = value
+            return
+
+
+_load_dotenv()
 
 
 def _env_str(name: str, default: str = "") -> str:

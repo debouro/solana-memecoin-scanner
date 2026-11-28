@@ -32,7 +32,7 @@ Sources gratuites ──► Collecteur ──► SQLite + journal brut rejouable
 ### Installation
 
 1. Créer le bot via **@BotFather** sur Telegram (`/newbot`) et copier le token.
-2. `cp .env.example .env` puis renseigner `TELEGRAM_BOT_TOKEN` (le token reste dans `.env`, jamais dans le code).
+2. `cp .env.example .env` puis renseigner `TELEGRAM_BOT_TOKEN` (le token reste dans `.env`, jamais dans le code ; le fichier `.env` est lu automatiquement au démarrage et est ignoré par Git).
 3. `pip install -r requirements.txt`
 
 ### Utilisation
@@ -45,6 +45,10 @@ python3 -m memebot.cli analyze        # analyse hors ligne : étiquettes + signa
 python3 -m memebot.cli daily-check    # rapport de santé
 ```
 
+Sur macOS avec Python installé depuis python.org, si une erreur SSL « CERTIFICATE_VERIFY_FAILED »
+apparaît au lancement du collecteur, exécuter une fois :
+`"/Library/Frameworks/Python.framework/Versions/3.12/bin/Install Certificates.command"`
+
 Dans Telegram : `/start` puis `/help`, `/panel`, `/status`, `/stats`, `/rules`.
 
 ### Tests
@@ -53,7 +57,7 @@ Dans Telegram : `/start` puis `/help`, `/panel`, `/status`, `/stats`, `/rules`.
 python3 -m unittest discover -s tests -t . -v   # ou : pytest tests/ -q
 ```
 
-43 tests hors ligne (aucun réseau requis) couvrent la math de la bonding curve, les seuils,
+46 tests hors ligne (aucun réseau requis) couvrent la math de la bonding curve, les seuils,
 l'étiquetage, les signaux (anti-fuite de données futures), le verdict, la base, le journal,
 le garde-fou PAPER, l'enregistrement du propriétaire et le verrouillage des alertes.
 
