@@ -14,7 +14,8 @@ HELP_TEXT = (
     "/panel - panneau de pilotage en boutons\n"
     "/status - état du collecteur\n"
     "/stats - statistiques et dernier verdict\n"
-    "/rules - règles de sécurité"
+    "/rules - règles de sécurité\n"
+    "/alertdemo - exemple d'alerte formatée (si déverrouillé)"
 )
 
 RULES_TEXT = (
@@ -102,11 +103,32 @@ def build_application(settings, conn):
             text = RULES_TEXT
         await query.edit_message_text(text)
 
+    async def alertdemo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Envoie un exemple d'alerte formatée (uniquement si les alertes sont déverrouillées)."""
+        if not is_owner(update):
+            return
+        from .alerter import should_alert
+        from .alerts import format_alert
+        from .notify import send_telegram_message
+
+        ok, status = should_alert(conn, settings)
+        if not ok:
+            await update.message.reply_text("Alertes verrouillées : le verdict n'est pas « confirmé ».")
+            return
+        info = {
+            "name": "DemoCoin", "symbol": "DEMO", "created_at": None, "age_s": 180,
+            "mcap_usd": 15200.0, "entry_x": 1.27, "trigger": "mcap_12000",
+            "t0_offset_s": 30, "volume_usd": 16800.0, "signal": "RALLY", "profile": "Rally",
+        }
+        text, buttons = format_alert("DemoMint111111111111111111111111111111111", info, status=status)
+        send_telegram_message(settings.telegram_bot_token, update.effective_chat.id, text, buttons)
+
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("panel", panel))
     app.add_handler(CommandHandler("status", status))
     app.add_handler(CommandHandler("stats", stats))
     app.add_handler(CommandHandler("rules", rules))
+    app.add_handler(CommandHandler("alertdemo", alertdemo))
     app.add_handler(CallbackQueryHandler(on_button))
     return app

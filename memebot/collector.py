@@ -8,7 +8,7 @@ import os
 import time
 from pathlib import Path
 
-from . import bonding, db
+from . import alerter, bonding, db
 from .paper_guard import assert_paper_mode
 from .tracker import CoinTracker, GapDetector
 
@@ -138,7 +138,8 @@ class Collector:
         denom = bc.virtual_token_reserves + bc.real_token_reserves
         if denom > 0:
             curve_progress = bc.real_token_reserves / denom
-        for trigger in self._tracker(mint).update(ts, mcap_usd):
+        triggers = self._tracker(mint).update(ts, mcap_usd)
+        for trigger in triggers:
             db.insert_snapshot(
                 self.conn,
                 mint=mint,
@@ -153,8 +154,48 @@ class Collector:
             )
             self.journal.append({"type": "snapshot", "mint": mint, "trigger": trigger.label,
                                  "mcap_usd": mcap_usd, "price_usd": price_usd, "ts": trigger.at_ts})
+        decision_label = f"mcap_{int(self.s.mcap_thresholds_usd[0])}"
+        if any(t.label == decision_label for t in triggers):
+            self._maybe_alert(mint, ts, mcap_usd, triggers)
         if bc.complete:
             db.mark_migrated(self.conn, mint, ts)
+
+    def _alert_sender(self):
+        def send(mint, text_html, buttons):
+            token = self.s.telegram_bot_token
+            owner = db.get_meta(self.conn, "owner_chat_id")
+            if not token or not owner:
+                return
+            from .notify import send_telegram_message
+            send_telegram_message(token, int(owner), text_html, buttons, timeout=self.s.request_timeout_s)
+        return send
+
+    def _maybe_alert(self, mint, ts, mcap_usd, triggers) -> None:
+        row = self.conn.execute(
+            "SELECT name, symbol, created_at FROM coins WHERE mint=?", (mint,)
+        ).fetchone()
+        threshold = self.s.mcap_thresholds_usd[0]
+        info = {
+            "name": row[0] if row else None,
+            "symbol": row[1] if row else None,
+            "created_at": row[2] if row else None,
+            "age_s": (ts - row[2]) if row and row[2] else None,
+            "now": ts,
+            "mcap_usd": mcap_usd,
+            "entry_x": (mcap_usd / threshold) if (mcap_usd and threshold) else None,
+            "trigger": next((t.label for t in triggers), None),
+            "t0_offset_s": 0,
+            "volume_usd": None,
+            "signal": "RALLY",
+            "profile": "Rally",
+        }
+        status = alerter.maybe_alert(self.conn, self.s, mint, info, self._alert_sender())
+        self.journal.append({
+            "type": "alert_sent" if status else "alert_locked",
+            "mint": mint,
+            "status": status,
+            "ts": ts,
+        })
 
     def poll_post_migration(self, ts: float) -> None:
         rows = self.conn.execute(

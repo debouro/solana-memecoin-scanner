@@ -51,6 +51,16 @@ apparaît au lancement du collecteur, exécuter une fois :
 
 Dans Telegram : `/start` puis `/help`, `/panel`, `/status`, `/stats`, `/rules`.
 
+### Alertes (format Telegram)
+
+Quand un coin franchit le seuil de décision (12k $), une alerte formatée est envoyée au propriétaire :
+titre du coin, 🚨 « Banger Alert », badge **PAPER** (ou **PAPER - non validé**), arbre ├└ (âge, market cap),
+mint en bloc code, marketcap/volume, et un seul bouton **📈 Chart** (DexScreener) — aucun bouton d'achat.
+
+**Verrou** : aucune alerte tant que le dernier verdict n'est pas « confirmé » (voir `memebot/alerter.py`) ;
+les alertes forcées (`ALLOW_UNVALIDATED_ALERTS=1`) portent la mention « non validé ».
+Commande de test : `/alertdemo` (envoie un exemple uniquement si les alertes sont déverrouillées).
+
 ### Tests
 
 ```bash
