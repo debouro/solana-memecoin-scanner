@@ -1,0 +1,81 @@
+"""Point d'entrée : python3 -m memebot.cli <commande>.
+
+Commandes : init-db, collect, bot, analyze, daily-check.
+"""
+
+import argparse
+
+from .config import Settings
+from .paper_guard import assert_paper_mode
+
+
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(prog="memebot")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("init-db", help="créer la base SQLite")
+    sub.add_parser("collect", help="lancer le collecteur pump.fun (arrêt propre via fichier STOP)")
+    sub.add_parser("bot", help="lancer le panneau Telegram")
+    sub.add_parser("analyze", help="analyse hors ligne : étiquettes, signaux, verdict")
+    sub.add_parser("daily-check", help="rapport de santé de la collecte")
+    args = parser.parse_args(argv)
+
+    settings = Settings.from_env()
+    assert_paper_mode(settings)
+
+    if args.cmd == "init-db":
+        from . import db
+
+        db.connect(settings.database_path)
+        print(f"Base initialisée : {settings.database_path}")
+    elif args.cmd == "collect":
+        import asyncio
+
+        from . import db
+        from .collector import Collector, InstanceLock
+        from .journal import Journal
+        from .sources.coingecko import CoinGeckoSource
+        from .sources.dexscreener import DexScreenerSource
+        from .sources.pumpportal_ws import PumpPortalSource
+        from .sources.solana_rpc import SolanaRpcSource
+
+        lock = InstanceLock("memebot.lock")
+        if not lock.acquire():
+            raise SystemExit("Une autre instance tourne déjà (fichier verrou memebot.lock présent).")
+        try:
+            conn = db.connect(settings.database_path)
+            collector = Collector(
+                settings,
+                conn,
+                Journal(settings.journal_dir),
+                PumpPortalSource(settings.pumpportal_ws_url),
+                SolanaRpcSource(settings.solana_rpc_url, settings.pumpfun_program_id, settings.request_timeout_s),
+                DexScreenerSource(settings.dexscreener_base_url, settings.request_timeout_s, settings.dexscreener_max_addresses),
+                CoinGeckoSource(settings.coingecko_base_url, settings.request_timeout_s),
+            )
+            asyncio.run(collector.run())
+        finally:
+            lock.release()
+    elif args.cmd == "bot":
+        from . import db
+        from .telegram_bot import build_application
+
+        conn = db.connect(settings.database_path)
+        build_application(settings, conn).run_polling()
+    elif args.cmd == "analyze":
+        from . import analyze, db
+
+        conn = db.connect(settings.database_path)
+        n_labels = analyze.run_labels(conn, settings)
+        n_signals = analyze.run_signals(conn, settings)
+        result = analyze.run_verdict(conn, settings)
+        print(f"Étiquettes : {n_labels} | signaux : {n_signals} | verdict : {result.verdict.value}")
+    elif args.cmd == "daily-check":
+        from . import db
+        from .daily_check import daily_check, format_report
+
+        conn = db.connect(settings.database_path)
+        print(format_report(daily_check(conn, settings.journal_dir, settings.database_path)))
+
+
+if __name__ == "__main__":
+    main()

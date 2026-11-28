@@ -1,0 +1,202 @@
+"""Collecteur : enregistre la vie de chaque nouveau coin pump.fun, sans jamais décider d'acheter.
+
+Arrêt propre : créer un fichier STOP. Une seule instance par machine (verrou).
+"""
+
+import asyncio
+import os
+import time
+from pathlib import Path
+
+from . import bonding, db
+from .paper_guard import assert_paper_mode
+from .tracker import CoinTracker, GapDetector
+
+
+class InstanceLock:
+    def __init__(self, path: str):
+        self.path = Path(path)
+
+    def acquire(self) -> bool:
+        try:
+            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, str(os.getpid()).encode())
+            os.close(fd)
+            return True
+        except FileExistsError:
+            return False
+
+    def release(self) -> None:
+        try:
+            self.path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+class Collector:
+    def __init__(self, settings, conn, journal, pumpportal, rpc, dexscreener, coingecko):
+        assert_paper_mode(settings)
+        self.s = settings
+        self.conn = conn
+        self.journal = journal
+        self.pumpportal = pumpportal
+        self.rpc = rpc
+        self.dexscreener = dexscreener
+        self.coingecko = coingecko
+        self.trackers: dict = {}
+        self.gap_detector = GapDetector(settings.gap_threshold_s)
+        self._sol_price = None
+        self._sol_price_ts = 0.0
+        self._stop = Path(settings.stop_file)
+
+    def sol_price_usd(self):
+        now = time.time()
+        if self._sol_price is None or now - self._sol_price_ts > 60:
+            self._sol_price = self.coingecko.sol_price_usd()
+            self._sol_price_ts = now
+        return self._sol_price
+
+    def _tracker(self, mint) -> CoinTracker:
+        if mint not in self.trackers:
+            self.trackers[mint] = CoinTracker(
+                self.s.mcap_thresholds_usd, self.s.snapshot_offsets_s, self.s.mcap_thresholds_usd[0]
+            )
+        return self.trackers[mint]
+
+    def handle_new_token(self, event: dict) -> None:
+        mint = event.get("mint")
+        if not mint:
+            return
+        db.insert_coin(
+            self.conn,
+            mint,
+            event.get("name"),
+            event.get("symbol"),
+            event.get("traderPublicKey"),
+            event.get("timestamp") or time.time(),
+            social={"uri": event.get("metadataUri")} if event.get("metadataUri") else None,
+        )
+        self.journal.append({"type": "new_token", "mint": mint, "event": event})
+
+    def handle_trade(self, event: dict) -> None:
+        mint = event.get("mint")
+        signature = event.get("signature")
+        if not mint or not signature:
+            return
+        inserted = db.insert_trade(
+            self.conn,
+            signature=signature,
+            mint=mint,
+            ts=event.get("timestamp") or time.time(),
+            side="buy" if event.get("isBuy") else "sell",
+            sol_amount=event.get("solAmount"),
+            token_amount=event.get("tokenAmount"),
+            trader=event.get("traderPublicKey"),
+        )
+        if inserted:
+            self.journal.append({"type": "trade", "mint": mint, "event": event})
+
+    def handle_migration(self, event: dict) -> None:
+        mint = event.get("mint")
+        if not mint:
+            return
+        db.mark_migrated(self.conn, mint, event.get("timestamp") or time.time())
+        self.journal.append({"type": "migration", "mint": mint, "event": event})
+
+    def poll_coin(self, mint: str, ts: float) -> None:
+        raw = self.rpc.get_bonding_curve(mint)
+        if raw is None:
+            return
+        try:
+            bc = bonding.parse_bonding_curve(raw)
+        except ValueError:
+            return
+        mcap_sol, mcap_usd = bonding.market_cap(bc, self.sol_price_usd())
+        price_usd = bonding.price_usd_per_token(bc, self.sol_price_usd())
+        curve_progress = None
+        denom = bc.virtual_token_reserves + bc.real_token_reserves
+        if denom > 0:
+            curve_progress = bc.real_token_reserves / denom
+        for trigger in self._tracker(mint).update(ts, mcap_usd):
+            db.insert_snapshot(
+                self.conn,
+                mint=mint,
+                ts=trigger.at_ts,
+                trigger=trigger.label,
+                mcap_usd=mcap_usd,
+                price_usd=price_usd,
+                holders=None,
+                top10_weight=None,
+                creator_share=None,
+                curve_progress=curve_progress,
+            )
+            self.journal.append({"type": "snapshot", "mint": mint, "trigger": trigger.label,
+                                 "mcap_usd": mcap_usd, "price_usd": price_usd, "ts": trigger.at_ts})
+        if bc.complete:
+            db.mark_migrated(self.conn, mint, ts)
+
+    def poll_post_migration(self, ts: float) -> None:
+        rows = self.conn.execute(
+            "SELECT mint, migrated_at FROM coins WHERE status='migrated' AND migrated_at IS NOT NULL"
+        ).fetchall()
+        due = []
+        for mint, migrated_at in rows:
+            for off in self.s.post_migration_offsets_s:
+                label = f"+{int(off)}s"
+                done = self.conn.execute(
+                    "SELECT 1 FROM post_migration_prices WHERE mint=? AND offset_label=?", (mint, label)
+                ).fetchone()
+                if not done and ts >= migrated_at + off:
+                    due.append((mint, label, ts))
+        for mint, label, at_ts in due:
+            pairs = self.dexscreener.token_prices([mint])
+            pair = pairs.get(mint)
+            if not pair:
+                continue
+            db.insert_post_migration_price(
+                self.conn,
+                mint=mint,
+                ts=at_ts,
+                offset_label=label,
+                price_usd=pair.get("priceUsd"),
+                liquidity_usd=pair.get("liquidity", {}).get("usd") if pair.get("liquidity") else None,
+                volume_usd=pair.get("volume", {}).get("h24") if pair.get("volume") else None,
+            )
+            self.journal.append({"type": "post_migration_price", "mint": mint, "offset": label,
+                                 "price_usd": pair.get("priceUsd"), "ts": at_ts})
+
+    async def poll_active(self, ts: float) -> None:
+        gap = self.gap_detector.mark(ts)
+        if gap is not None:
+            for (mint,) in self.conn.execute("SELECT mint FROM coins WHERE status='active'").fetchall():
+                db.add_gap(self.conn, mint=mint, start_ts=gap[0], end_ts=gap[1], kind="poll_gap")
+            self.journal.append({"type": "gap", "start": gap[0], "end": gap[1], "ts": ts})
+        for (mint,) in self.conn.execute("SELECT mint FROM coins WHERE status='active'").fetchall():
+            try:
+                self.poll_coin(mint, ts)
+            except Exception as exc:  # un coin en erreur ne bloque pas les autres
+                self.journal.append({"type": "poll_error", "mint": mint, "error": str(exc), "ts": ts})
+        try:
+            self.poll_post_migration(ts)
+        except Exception as exc:
+            self.journal.append({"type": "post_migration_error", "error": str(exc), "ts": ts})
+
+    async def _ws_loop(self) -> None:
+        async for event in self.pumpportal.subscribe():
+            if self._stop.exists():
+                break
+            tx_type = str(event.get("txType", "")).lower()
+            if "migrat" in tx_type:
+                self.handle_migration(event)
+            elif event.get("signature") and event.get("mint"):
+                self.handle_trade(event)
+            else:
+                self.handle_new_token(event)
+
+    async def _poll_loop(self) -> None:
+        while not self._stop.exists():
+            await self.poll_active(time.time())
+            await asyncio.sleep(self.s.poll_interval_s)
+
+    async def run(self) -> None:
+        await asyncio.gather(self._ws_loop(), self._poll_loop())

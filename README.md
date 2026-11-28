@@ -1,1 +1,64 @@
 # solana-memecoin-scanner
+
+## memebot — bot Telegram de veille pump.fun (mode PAPER uniquement)
+
+Bot inspiré d'une spécification externe (collecteur + analyse hors ligne + panneau Telegram).
+Il **enregistre** la vie de chaque nouveau coin pump.fun avant migration, puis analyse **hors ligne**
+si certains signaux repèrent les coins qui montent mieux que le hasard.
+
+**Ce bot n'est pas un robot de trading** : aucun wallet, aucune clé, aucun ordre, aucun achat.
+Aucune alerte d'entrée n'est envoyée tant que le verdict n'est pas « confirmé » (les alertes forcées
+portent la mention « NON VALIDÉ »). **Ce n'est pas un conseil financier** : un memecoin peut tomber à zéro.
+
+### Architecture
+
+```
+Sources gratuites ──► Collecteur ──► SQLite + journal brut rejouable ──► Analyse hors ligne ──► Verdict
+ (PumpPortal WS,      (enregistre    (memebot.db + journal/*.jsonl.gz)      (étiquettes,          (confirmé /
+  RPC Solana public,   seulement)                                     signaux, verdict)      non confirmé /
+  DexScreener,                                                                             insuffisant)
+  CoinGecko)                          ▲
+                                      └── Panneau Telegram (/start /help /panel /status /stats /rules)
+                                          propriétaire unique = premier chat à envoyer /start
+```
+
+- `memebot/bonding.py` : math de la bonding curve (parse, market cap, achat simulé à produit constant)
+- `memebot/tracker.py` : franchissements de seuils (12k/15k/20k $) et instantanés (+1, +2, +5, +10, +30 min)
+- `memebot/labels.py` : étiquette « pépite » — entrée simulée 40 s après la décision, ticket 47,50 $, 10 % de slippage, 1,25 % de frais par jambe ; gagnant si +100 % avant −50 % en 1 h
+- `memebot/signals.py` : signaux calculés à l'instant de décision uniquement (aucune donnée future)
+- `memebot/verdict.py` : précision des meilleures alertes vs hasard + gain paper net
+- Règle générale : une donnée absente est enregistrée comme vide, jamais comme zéro.
+
+### Installation
+
+1. Créer le bot via **@BotFather** sur Telegram (`/newbot`) et copier le token.
+2. `cp .env.example .env` puis renseigner `TELEGRAM_BOT_TOKEN` (le token reste dans `.env`, jamais dans le code).
+3. `pip install -r requirements.txt`
+
+### Utilisation
+
+```bash
+python3 -m memebot.cli init-db        # créer la base
+python3 -m memebot.cli collect        # collecteur (arrêt propre : créer un fichier STOP)
+python3 -m memebot.cli bot            # panneau Telegram (owner = premier /start)
+python3 -m memebot.cli analyze        # analyse hors ligne : étiquettes + signaux + verdict
+python3 -m memebot.cli daily-check    # rapport de santé
+```
+
+Dans Telegram : `/start` puis `/help`, `/panel`, `/status`, `/stats`, `/rules`.
+
+### Tests
+
+```bash
+python3 -m unittest discover -s tests -t . -v   # ou : pytest tests/ -q
+```
+
+43 tests hors ligne (aucun réseau requis) couvrent la math de la bonding curve, les seuils,
+l'étiquetage, les signaux (anti-fuite de données futures), le verdict, la base, le journal,
+le garde-fou PAPER, l'enregistrement du propriétaire et le verrouillage des alertes.
+
+### Limites connues
+
+- Le verdict peut rester « insuffisant » longtemps : les gagnants sont rares.
+- Un PC qui dort ou un réseau coupé font perdre des données (trous notés, jamais comblés à zéro).
+- Les sources gratuites ont des limites (DexScreener : 30 adresses/appel).

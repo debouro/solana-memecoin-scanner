@@ -1,0 +1,216 @@
+"""Stockage SQLite. Règle générale : une donnée absente est enregistrée comme vide (NULL), jamais comme zéro."""
+
+import json
+import sqlite3
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
+CREATE TABLE IF NOT EXISTS coins (
+    mint TEXT PRIMARY KEY,
+    name TEXT,
+    symbol TEXT,
+    creator TEXT,
+    created_at REAL,
+    curve_type TEXT,
+    social_json TEXT,
+    status TEXT NOT NULL DEFAULT 'active',
+    migrated_at REAL
+);
+CREATE TABLE IF NOT EXISTS trades (
+    signature TEXT NOT NULL,
+    mint TEXT NOT NULL,
+    ts REAL NOT NULL,
+    side TEXT,
+    sol_amount REAL,
+    token_amount REAL,
+    trader TEXT,
+    is_creator INTEGER NOT NULL DEFAULT 0,
+    is_bundle INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (signature, mint)
+);
+CREATE TABLE IF NOT EXISTS snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mint TEXT NOT NULL,
+    ts REAL NOT NULL,
+    trigger TEXT NOT NULL,
+    mcap_usd REAL,
+    price_usd REAL,
+    holders INTEGER,
+    top10_weight REAL,
+    creator_share REAL,
+    curve_progress REAL
+);
+CREATE TABLE IF NOT EXISTS gaps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mint TEXT NOT NULL,
+    start_ts REAL NOT NULL,
+    end_ts REAL NOT NULL,
+    kind TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS post_migration_prices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    mint TEXT NOT NULL,
+    ts REAL NOT NULL,
+    offset_label TEXT NOT NULL,
+    price_usd REAL,
+    liquidity_usd REAL,
+    volume_usd REAL
+);
+CREATE TABLE IF NOT EXISTS labels (
+    mint TEXT PRIMARY KEY,
+    t_decision REAL NOT NULL,
+    label TEXT NOT NULL,
+    entry_price_usd REAL,
+    exit_price_usd REAL,
+    exit_ts REAL,
+    pnl_pct REAL
+);
+CREATE TABLE IF NOT EXISTS signals (
+    mint TEXT NOT NULL,
+    as_of REAL NOT NULL,
+    name TEXT NOT NULL,
+    value REAL,
+    PRIMARY KEY (mint, as_of, name)
+);
+CREATE TABLE IF NOT EXISTS verdicts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    computed_at REAL NOT NULL,
+    verdict TEXT NOT NULL,
+    details_json TEXT
+);
+"""
+
+
+def connect(path: str | Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(path))
+    conn.execute("PRAGMA journal_mode=WAL")
+    init_db(conn)
+    return conn
+
+
+def init_db(conn: sqlite3.Connection) -> None:
+    conn.executescript(SCHEMA)
+    conn.commit()
+
+
+def set_meta(conn: sqlite3.Connection, key: str, value) -> None:
+    conn.execute(
+        "INSERT INTO meta(key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, None if value is None else str(value)),
+    )
+    conn.commit()
+
+
+def get_meta(conn: sqlite3.Connection, key: str):
+    row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return None if row is None else row[0]
+
+
+def insert_coin(conn, mint, name, symbol, creator, created_at, curve_type=None, social=None) -> None:
+    conn.execute(
+        "INSERT OR IGNORE INTO coins(mint, name, symbol, creator, created_at, curve_type, social_json) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            mint,
+            name,
+            symbol,
+            creator,
+            created_at,
+            curve_type,
+            json.dumps(social, ensure_ascii=False) if social is not None else None,
+        ),
+    )
+    conn.commit()
+
+
+def insert_trade(conn, *, signature, mint, ts, side, sol_amount, token_amount, trader, is_creator=0, is_bundle=0) -> bool:
+    """Retourne True si la ligne est insérée, False si c'est un doublon (dédup par signature)."""
+    cur = conn.execute(
+        "INSERT OR IGNORE INTO trades(signature, mint, ts, side, sol_amount, token_amount, trader, is_creator, is_bundle) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (signature, mint, ts, side, sol_amount, token_amount, trader, int(is_creator), int(is_bundle)),
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def insert_snapshot(conn, *, mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress=None) -> None:
+    conn.execute(
+        "INSERT INTO snapshots(mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress),
+    )
+    conn.commit()
+
+
+def add_gap(conn, *, mint, start_ts, end_ts, kind) -> None:
+    conn.execute(
+        "INSERT INTO gaps(mint, start_ts, end_ts, kind) VALUES (?, ?, ?, ?)",
+        (mint, start_ts, end_ts, kind),
+    )
+    conn.commit()
+
+
+def mark_migrated(conn, mint, migrated_at) -> None:
+    conn.execute("UPDATE coins SET status='migrated', migrated_at=? WHERE mint=?", (migrated_at, mint))
+    conn.commit()
+
+
+def insert_post_migration_price(conn, *, mint, ts, offset_label, price_usd, liquidity_usd, volume_usd) -> None:
+    conn.execute(
+        "INSERT INTO post_migration_prices(mint, ts, offset_label, price_usd, liquidity_usd, volume_usd) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (mint, ts, offset_label, price_usd, liquidity_usd, volume_usd),
+    )
+    conn.commit()
+
+
+def insert_label(conn, *, mint, t_decision, label, entry_price_usd, exit_price_usd, exit_ts, pnl_pct) -> None:
+    conn.execute(
+        "INSERT INTO labels(mint, t_decision, label, entry_price_usd, exit_price_usd, exit_ts, pnl_pct) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(mint) DO UPDATE SET t_decision=excluded.t_decision, label=excluded.label, "
+        "entry_price_usd=excluded.entry_price_usd, exit_price_usd=excluded.exit_price_usd, "
+        "exit_ts=excluded.exit_ts, pnl_pct=excluded.pnl_pct",
+        (mint, t_decision, label, entry_price_usd, exit_price_usd, exit_ts, pnl_pct),
+    )
+    conn.commit()
+
+
+def insert_signal(conn, mint, as_of, name, value) -> None:
+    conn.execute(
+        "INSERT INTO signals(mint, as_of, name, value) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(mint, as_of, name) DO UPDATE SET value=excluded.value",
+        (mint, as_of, name, value),
+    )
+    conn.commit()
+
+
+def insert_verdict(conn, computed_at, verdict, details) -> int:
+    cur = conn.execute(
+        "INSERT INTO verdicts(computed_at, verdict, details_json) VALUES (?, ?, ?)",
+        (computed_at, verdict, json.dumps(details, ensure_ascii=False)),
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def latest_verdict(conn):
+    row = conn.execute(
+        "SELECT computed_at, verdict, details_json FROM verdicts ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    if row is None:
+        return None
+    return {"computed_at": row[0], "verdict": row[1], "details": json.loads(row[2])}
+
+
+def counts(conn) -> dict:
+    out = {}
+    for table in ("coins", "trades", "snapshots", "gaps", "post_migration_prices", "labels", "signals", "verdicts"):
+        out[table] = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+    return out

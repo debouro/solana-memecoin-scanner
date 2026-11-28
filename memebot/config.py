@@ -1,0 +1,82 @@
+import os
+from dataclasses import dataclass
+
+
+def _env_str(name: str, default: str = "") -> str:
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return default
+    return raw
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return default
+    return float(raw)
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return default
+    return int(raw)
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+@dataclass
+class Settings:
+    """Configuration lue dans les variables d'environnement (fichier .env)."""
+
+    telegram_bot_token: str = _env_str("TELEGRAM_BOT_TOKEN")
+    database_path: str = _env_str("DATABASE_PATH", "memebot.db")
+    journal_dir: str = _env_str("JOURNAL_DIR", "journal")
+    stop_file: str = _env_str("STOP_FILE", "STOP")
+
+    paper_only: bool = _env_bool("PAPER_ONLY", True)
+    allow_unvalidated_alerts: bool = _env_bool("ALLOW_UNVALIDATED_ALERTS", False)
+
+    solana_rpc_url: str = _env_str("SOLANA_RPC_URL", "https://api.mainnet-beta.solana.com")
+    pumpportal_ws_url: str = _env_str("PUMPPORTAL_WS_URL", "wss://pumpportal.fun/api/data")
+    dexscreener_base_url: str = _env_str("DEXSCREENER_BASE_URL", "https://api.dexscreener.com")
+    coingecko_base_url: str = _env_str("COINGECKO_BASE_URL", "https://api.coingecko.com/api/v3")
+
+    pumpfun_program_id: str = _env_str(
+        "PUMPFUN_PROGRAM_ID", "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+    )
+
+    poll_interval_s: float = _env_float("POLL_INTERVAL_S", 5.0)
+    gap_threshold_s: float = _env_float("GAP_THRESHOLD_S", 60.0)
+
+    mcap_thresholds_usd: tuple = (12000.0, 15000.0, 20000.0)
+    snapshot_offsets_s: tuple = (60.0, 120.0, 300.0, 600.0, 1800.0)
+    post_migration_offsets_s: tuple = (300.0, 900.0, 3600.0, 21600.0, 86400.0)
+    dexscreener_max_addresses: int = 30
+
+    entry_delay_s: float = _env_float("ENTRY_DELAY_S", 40.0)
+    ticket_usd: float = _env_float("TICKET_USD", 47.50)
+    slippage_pct: float = _env_float("SLIPPAGE_PCT", 10.0)
+    fee_pct_per_leg: float = _env_float("FEE_PCT_PER_LEG", 1.25)
+    win_pct: float = _env_float("WIN_PCT", 100.0)
+    loss_pct: float = _env_float("LOSS_PCT", -50.0)
+    label_window_s: float = _env_float("LABEL_WINDOW_S", 3600.0)
+
+    min_coins_for_verdict: int = _env_int("MIN_COINS_FOR_VERDICT", 100)
+    min_winners_for_verdict: int = _env_int("MIN_WINNERS_FOR_VERDICT", 10)
+    min_alerts_for_verdict: int = _env_int("MIN_ALERTS_FOR_VERDICT", 10)
+    lift_min: float = _env_float("LIFT_MIN", 2.0)
+
+    journal_keep_days: int = _env_int("JOURNAL_KEEP_DAYS", 60)
+    journal_max_mb: int = _env_int("JOURNAL_MAX_MB", 12000)
+
+    request_timeout_s: float = _env_float("REQUEST_TIMEOUT_S", 15.0)
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        return cls()

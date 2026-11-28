@@ -1,0 +1,120 @@
+"""Analyse hors ligne : étiquettes « pépite », signaux à l'instant de décision, verdict.
+
+Lit uniquement la base (ou une copie faite avec --backup-to), ne touche jamais au collecteur.
+"""
+
+import time
+
+from . import db, labels, signals as signals_mod, verdict as verdict_mod
+
+
+def decision_time(conn, mint, threshold_usd: float):
+    row = conn.execute(
+        "SELECT MIN(ts) FROM snapshots WHERE mint=? AND trigger=?",
+        (mint, f"mcap_{int(threshold_usd)}"),
+    ).fetchone()
+    return row[0] if row and row[0] is not None else None
+
+
+def price_series_for(conn, mint):
+    rows = conn.execute(
+        "SELECT ts, price_usd FROM snapshots WHERE mint=? AND price_usd IS NOT NULL", (mint,)
+    ).fetchall()
+    rows += conn.execute(
+        "SELECT ts, price_usd FROM post_migration_prices WHERE mint=? AND price_usd IS NOT NULL", (mint,)
+    ).fetchall()
+    return sorted((ts, p) for ts, p in rows if p is not None)
+
+
+def run_labels(conn, settings) -> int:
+    n = 0
+    threshold = settings.mcap_thresholds_usd[0]
+    for mint, curve_type in conn.execute("SELECT mint, curve_type FROM coins").fetchall():
+        if curve_type in ("mayhem", "unknown"):
+            continue  # enregistrés, mais exclus de l'analyse
+        t_dec = decision_time(conn, mint, threshold)
+        series = price_series_for(conn, mint)
+        if t_dec is None or not series:
+            continue
+        res = labels.simulate_entry(
+            series, t_dec,
+            delay_s=settings.entry_delay_s,
+            ticket_usd=settings.ticket_usd,
+            slippage_pct=settings.slippage_pct,
+            fee_pct_per_leg=settings.fee_pct_per_leg,
+            win_pct=settings.win_pct,
+            loss_pct=settings.loss_pct,
+            window_s=settings.label_window_s,
+        )
+        if res is None:
+            continue
+        db.insert_label(
+            conn, mint=mint, t_decision=t_dec, label=res.label,
+            entry_price_usd=res.entry_price_usd, exit_price_usd=res.exit_price_usd,
+            exit_ts=res.exit_ts, pnl_pct=res.pnl_pct,
+        )
+        n += 1
+    return n
+
+
+def run_signals(conn, settings) -> int:
+    n = 0
+    threshold = settings.mcap_thresholds_usd[0]
+    for (mint,) in conn.execute("SELECT mint FROM coins").fetchall():
+        t_dec = decision_time(conn, mint, threshold)
+        if t_dec is None:
+            continue
+        created = conn.execute("SELECT created_at FROM coins WHERE mint=?", (mint,)).fetchone()
+        trades = [
+            {"ts": ts, "side": side, "sol_amount": sol, "trader": trader,
+             "is_creator": bool(ic), "is_bundle": bool(ib)}
+            for ts, side, sol, trader, ic, ib in conn.execute(
+                "SELECT ts, side, sol_amount, trader, is_creator, is_bundle FROM trades WHERE mint=?",
+                (mint,),
+            ).fetchall()
+        ]
+        snaps = [
+            {"ts": ts, "mcap_usd": mcap, "holders": holders, "top10_weight": top10, "curve_progress": cp}
+            for ts, mcap, holders, top10, cp in conn.execute(
+                "SELECT ts, mcap_usd, holders, top10_weight, curve_progress FROM snapshots WHERE mint=?",
+                (mint,),
+            ).fetchall()
+        ]
+        social = conn.execute("SELECT social_json FROM coins WHERE mint=?", (mint,)).fetchone()
+        events = {
+            "created_ts": created[0] if created else None,
+            "trades": trades,
+            "snapshots": snaps,
+            "has_social": bool(social and social[0]),
+            "sol_price_usd": None,
+        }
+        sig = signals_mod.compute_signals(events, t_dec)
+        for name, value in sig.items():
+            db.insert_signal(conn, mint, t_dec, name, value)
+        n += 1
+    return n
+
+
+def run_verdict(conn, settings) -> verdict_mod.VerdictResult:
+    labels_map = {
+        m: {"label": lab, "pnl_pct": pnl}
+        for m, lab, pnl in conn.execute("SELECT mint, label, pnl_pct FROM labels").fetchall()
+    }
+    signals_map: dict = {}
+    for m, name, value in conn.execute("SELECT mint, name, value FROM signals").fetchall():
+        signals_map.setdefault(m, {})[name] = value
+    result = verdict_mod.compute_verdict(
+        labels_map, signals_map,
+        min_coins=settings.min_coins_for_verdict,
+        min_winners=settings.min_winners_for_verdict,
+        min_alerts=settings.min_alerts_for_verdict,
+        lift_min=settings.lift_min,
+    )
+    db.insert_verdict(conn, time.time(), result.verdict.value, {
+        "baseline_precision": result.baseline_precision,
+        "best_signal": result.best_signal,
+        "best_lift": result.best_lift,
+        "net_paper_gain_pct": result.net_paper_gain_pct,
+        "details": result.details,
+    })
+    return result
