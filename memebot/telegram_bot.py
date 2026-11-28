@@ -1,10 +1,14 @@
 """Panneau Telegram : commandes réservées au propriétaire enregistré. Aucun bouton d'achat, de wallet ou de retrait."""
 
+import asyncio
+import os
+import time
+
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes
 
-from . import auth
-from .db import counts, latest_verdict
+from . import auth, restart as restart_mod
+from .db import counts, latest_verdict, set_meta
 from .paper_guard import assert_paper_mode
 
 HELP_TEXT = (
@@ -15,7 +19,8 @@ HELP_TEXT = (
     "/status - état du collecteur\n"
     "/stats - statistiques et dernier verdict\n"
     "/rules - règles de sécurité\n"
-    "/alertdemo - exemple d'alerte formatée (si déverrouillé)"
+    "/alertdemo - exemple d'alerte formatée (si déverrouillé)\n"
+    "/restart collecteur|bot - redémarre un service (propriétaire uniquement)"
 )
 
 RULES_TEXT = (
@@ -125,6 +130,43 @@ def build_application(settings, conn):
         text, buttons = format_alert("DemoMint111111111111111111111111111111111", info, status=status)
         send_telegram_message(settings.telegram_bot_token, update.effective_chat.id, text, buttons)
 
+    async def restart_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """/restart collecteur|bot — réservé au propriétaire. Le collecteur s'arrête via STOP
+        puis est relancé détaché ; le bot se relance via un processus détaché puis s'éteint."""
+        if not is_owner(update):
+            return
+        args = context.args or []
+        if not args or args[0] not in ("collecteur", "bot"):
+            await update.message.reply_text("Usage : /restart collecteur  |  /restart bot")
+            return
+        target = args[0]
+        if target == "collecteur":
+            stop_path, lock_path = restart_mod.plan_collect_restart(
+                restart_mod.PROJECT_DIR, settings.stop_file
+            )
+            stop_path.touch()
+            released = restart_mod.wait_lock_release(lock_path)
+            if released:
+                restart_mod.spawn_detached(
+                    ["python3", "-m", "memebot.cli", "collect"],
+                    restart_mod.PROJECT_DIR, "collect.log",
+                )
+            set_meta(conn, "last_restart_collecteur", round(time.time(), 3))
+            await update.message.reply_text(
+                "Collecteur redémarré ✅ (logs : collect.log)"
+                if released
+                else "⚠️ Arrêt propre non confirmé sous 30 s : collecteur non relancé."
+            )
+        else:
+            set_meta(conn, "last_restart_bot", round(time.time(), 3))
+            await update.message.reply_text("Redémarrage du bot dans 2 s…")
+            restart_mod.spawn_detached(
+                ["/bin/sh", "-c", "sleep 2 && exec python3 -m memebot.cli bot"],
+                restart_mod.PROJECT_DIR, "bot.log",
+            )
+            await asyncio.sleep(1)
+            os._exit(0)
+
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("panel", panel))
@@ -132,5 +174,6 @@ def build_application(settings, conn):
     app.add_handler(CommandHandler("stats", stats))
     app.add_handler(CommandHandler("rules", rules))
     app.add_handler(CommandHandler("alertdemo", alertdemo))
+    app.add_handler(CommandHandler("restart", restart_cmd))
     app.add_handler(CallbackQueryHandler(on_button))
     return app

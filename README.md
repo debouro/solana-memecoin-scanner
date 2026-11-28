@@ -49,7 +49,16 @@ Sur macOS avec Python installé depuis python.org, si une erreur SSL « CERTIFIC
 apparaît au lancement du collecteur, exécuter une fois :
 `"/Library/Frameworks/Python.framework/Versions/3.12/bin/Install Certificates.command"`
 
-Dans Telegram : `/start` puis `/help`, `/panel`, `/status`, `/stats`, `/rules`.
+Dans Telegram : `/start` puis `/help`, `/panel`, `/status`, `/stats`, `/rules`, `/alertdemo`.
+
+### Redémarrage depuis Telegram (propriétaire uniquement)
+
+- `/restart collecteur` : arrêt propre via le fichier `STOP`, attente de la libération du verrou,
+  puis relance détachée du collecteur (logs dans `collect.log` ; l'onglet terminal se libère).
+- `/restart bot` : une copie détachée du bot est lancée (logs dans `bot.log`), puis le bot courant
+  s'éteint — il redevient disponible ~2 s plus tard.
+
+Si le Mac est éteint, rien ne redémarre tout seul (prévoir une tâche planifiée système, ex. launchd, plus tard).
 
 ### Alertes (format Telegram)
 
