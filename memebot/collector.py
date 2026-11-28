@@ -174,6 +174,20 @@ class Collector:
         row = self.conn.execute(
             "SELECT name, symbol, created_at FROM coins WHERE mint=?", (mint,)
         ).fetchone()
+        snaps = self.conn.execute(
+            "SELECT mcap_usd, holders, top10_weight, creator_share, ts FROM snapshots "
+            "WHERE mint=? ORDER BY ts DESC LIMIT 2",
+            (mint,),
+        ).fetchall()
+        bundles = self.conn.execute(
+            "SELECT COUNT(*) FROM trades WHERE mint=? AND is_bundle=1", (mint,)
+        ).fetchone()[0]
+        velocity_usd_min = None
+        if len(snaps) == 2 and snaps[0][0] is not None and snaps[1][0] is not None:
+            dt_min = (snaps[0][4] - snaps[1][4]) / 60.0
+            if dt_min > 0:
+                velocity_usd_min = (snaps[0][0] - snaps[1][0]) / dt_min
+        last = snaps[0] if snaps else (None, None, None, None, None)
         threshold = self.s.mcap_thresholds_usd[0]
         info = {
             "name": row[0] if row else None,
@@ -184,10 +198,16 @@ class Collector:
             "mcap_usd": mcap_usd,
             "entry_x": (mcap_usd / threshold) if (mcap_usd and threshold) else None,
             "trigger": next((t.label for t in triggers), None),
-            "t0_offset_s": 0,
+            "t0_offset_s": 30,
             "volume_usd": None,
             "signal": "RALLY",
             "profile": "Rally",
+            "zone_mcap_usd": threshold,
+            "velocity_usd_min": velocity_usd_min,
+            "holders": last[1],
+            "top10_pct": (last[2] * 100) if last[2] is not None else None,
+            "creator_share_pct": (last[3] * 100) if last[3] is not None else None,
+            "bundles_count": bundles,
         }
         status = alerter.maybe_alert(self.conn, self.s, mint, info, self._alert_sender())
         self.journal.append({

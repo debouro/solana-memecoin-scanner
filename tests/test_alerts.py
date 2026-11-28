@@ -1,6 +1,8 @@
 import unittest
 
-from memebot.alerts import alert_badge, build_alert, fmt_age, fmt_usd, fmt_x, format_alert
+from memebot.alerts import (
+    alert_badge, build_alert, fmt_age, fmt_usd, fmt_x, format_alert, profile_checks,
+)
 
 
 class TestBuildAlert(unittest.TestCase):
@@ -70,6 +72,53 @@ class TestFormatAlert(unittest.TestCase):
         text, _ = format_alert("M", {"name": "X"}, status="confirmé")
         self.assertIn("<b>PAPER</b>", text)
         self.assertNotIn("non validé", text)
+
+    def test_full_sections_like_reference(self):
+        info = {
+            "name": "Gemwave", "symbol": "GEM", "created_at": 1000.0, "age_s": 190,
+            "mcap_usd": 15200.0, "entry_x": 1.27, "trigger": "mcap_15000", "t0_offset_s": 30,
+            "volume_usd": 16800.0, "signal": "RALLY", "profile": "Rally", "now": 1190.0,
+            "zone_mcap_usd": 12100.0, "velocity_usd_min": 3700.0, "creator_share_pct": 3.46,
+            "bundles_count": 0, "holders": 111, "top10_pct": 26.9,
+        }
+        text, _ = format_alert("MintABC123", info, status="non validé")
+        self.assertIn("Holders = 111", text)
+        self.assertIn("Profil A 6/6", text)
+        self.assertIn("├ Zone ✅ 12.1K $", text)
+        self.assertIn("├ Montée ✅ 3.7K $/min", text)
+        self.assertIn("├ Dev ✅ 3,46 %", text)
+        self.assertIn("├ Bundles ✅ 0", text)
+        self.assertIn("├ Holders ✅ 111", text)
+        self.assertIn("└ Zone décision ✅ 15.2K $", text)
+        self.assertIn("Auditor (info, avant migration)", text)
+        self.assertIn("Top 10 🚫 26,90 % (seuil < 25 %, hors règle)", text)
+        self.assertIn("n/a avant migration", text)
+        self.assertIn("Aucun ordre passé par le bot", text)
+        self.assertIn("pas un conseil financier", text)
+        self.assertIn("décision à t0 + 30 s", text)
+
+    def test_missing_data_is_dash_never_zero(self):
+        text, _ = format_alert("M", {"name": "X"}, status="confirmé")
+        self.assertIn("Holders = —", text)
+        self.assertIn("Volume = —", text)
+        self.assertNotIn("Holders = 0", text)
+        checks = profile_checks({})
+        self.assertTrue(all(c["detail"] == "—" for c in checks))
+
+
+class TestProfileChecks(unittest.TestCase):
+    def test_all_pass(self):
+        info = {"zone_mcap_usd": 12100.0, "velocity_usd_min": 3700.0, "creator_share_pct": 3.46,
+                "bundles_count": 0, "holders": 111, "mcap_usd": 15200.0}
+        checks = profile_checks(info)
+        self.assertEqual(len(checks), 6)
+        self.assertTrue(all(c["ok"] for c in checks))
+
+    def test_failing_checks(self):
+        checks = profile_checks({"zone_mcap_usd": 50000.0, "velocity_usd_min": -5.0,
+                                 "creator_share_pct": 40.0, "bundles_count": 3,
+                                 "holders": 10, "mcap_usd": 15200.0})
+        self.assertEqual(sum(1 for c in checks if c["ok"]), 1)  # seule la zone décision passe
 
 
 if __name__ == "__main__":
