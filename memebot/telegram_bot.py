@@ -119,6 +119,8 @@ def build_application(settings, conn):
             "name": "DemoCoin", "symbol": "DEMO", "created_at": None, "age_s": 180,
             "mcap_usd": 15200.0, "entry_x": 1.27, "trigger": "mcap_12000",
             "t0_offset_s": 30, "volume_usd": 16800.0, "signal": "RALLY", "profile": "Rally",
+            "zone_mcap_usd": 12100.0, "velocity_usd_min": 3700.0, "creator_share_pct": 3.46,
+            "bundles_count": 0, "holders": 156, "top10_pct": 26.9,
         }
         text, buttons = format_alert("DemoMint111111111111111111111111111111111", info, status=status)
         send_telegram_message(settings.telegram_bot_token, update.effective_chat.id, text, buttons)
