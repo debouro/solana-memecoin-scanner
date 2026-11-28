@@ -1,0 +1,23 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Compile all modules
+        run: python -m py_compile memebot/*.py memebot/sources/*.py tests/*.py
+      - name: Import check (modules with third-party deps)
+        run: python -c "import memebot.cli, memebot.collector, memebot.telegram_bot, memebot.analyze, memebot.sources.pumpportal_ws, memebot.sources.solana_rpc, memebot.sources.dexscreener, memebot.sources.coingecko; print('imports OK')"
+      - name: Run tests
+        run: python -m unittest discover -s tests -t . -v
