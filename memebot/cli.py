@@ -4,12 +4,14 @@ Commandes : init-db, collect, bot, analyze, daily-check.
 """
 
 import argparse
+import logging
 
 from .config import Settings
 from .paper_guard import assert_paper_mode
 
 
 def main(argv=None) -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(prog="memebot")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("init-db", help="créer la base SQLite")
