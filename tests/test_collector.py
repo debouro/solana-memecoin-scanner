@@ -1,6 +1,14 @@
 import unittest
 
-from memebot.collector import route_event
+from memebot.collector import next_backoff, route_event
+
+
+class TestBackoff(unittest.TestCase):
+    def test_backoff_grows_and_is_capped(self):
+        self.assertEqual(next_backoff(1.0), 2.0)
+        self.assertEqual(next_backoff(2.0), 4.0)
+        self.assertEqual(next_backoff(45.0), 60.0)
+        self.assertEqual(next_backoff(100.0), 60.0)
 
 
 class TestRouteEvent(unittest.TestCase):

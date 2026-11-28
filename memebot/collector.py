@@ -33,6 +33,11 @@ class InstanceLock:
             pass
 
 
+def next_backoff(current: float, max_backoff: float = 60.0) -> float:
+    """Backoff exponentiel pour la reconnexion WebSocket."""
+    return min(current * 2, max_backoff)
+
+
 def route_event(event: dict):
     """Classe un événement PumpPortal : 'migration', 'new_token', 'trade' ou None.
 
@@ -198,16 +203,29 @@ class Collector:
             self.journal.append({"type": "post_migration_error", "error": str(exc), "ts": ts})
 
     async def _ws_loop(self) -> None:
-        async for event in self.pumpportal.subscribe():
-            if self._stop.exists():
-                break
-            kind = route_event(event)
-            if kind == "migration":
-                self.handle_migration(event)
-            elif kind == "trade":
-                self.handle_trade(event)
-            elif kind == "new_token":
-                self.handle_new_token(event)
+        backoff = 1.0
+        while not self._stop.exists():
+            try:
+                async for event in self.pumpportal.subscribe():
+                    if self._stop.exists():
+                        break
+                    kind = route_event(event)
+                    if kind == "migration":
+                        self.handle_migration(event)
+                    elif kind == "trade":
+                        self.handle_trade(event)
+                    elif kind == "new_token":
+                        self.handle_new_token(event)
+                backoff = 1.0  # flux terminé proprement : on reconnecte tout de suite
+                await asyncio.sleep(1.0)
+            except Exception as exc:  # connexion tombée : on note le trou et on reconnecte
+                self.journal.append({
+                    "type": "ws_error",
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "ts": time.time(),
+                })
+                await asyncio.sleep(backoff)
+                backoff = next_backoff(backoff)
 
     async def _poll_loop(self) -> None:
         while not self._stop.exists():
