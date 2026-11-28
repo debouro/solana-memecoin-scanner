@@ -33,6 +33,22 @@ class InstanceLock:
             pass
 
 
+def route_event(event: dict):
+    """Classe un événement PumpPortal : 'migration', 'new_token', 'trade' ou None.
+
+    Un événement de création contient signature + mint + name + txType='create' :
+    il ne faut PAS le confondre avec un trade.
+    """
+    tx_type = str(event.get("txType", "")).lower()
+    if "migrat" in tx_type:
+        return "migration"
+    if tx_type == "create" or (event.get("mint") and event.get("name")):
+        return "new_token"
+    if event.get("signature") and event.get("mint"):
+        return "trade"
+    return None
+
+
 class Collector:
     def __init__(self, settings, conn, journal, pumpportal, rpc, dexscreener, coingecko):
         assert_paper_mode(settings)
@@ -185,12 +201,12 @@ class Collector:
         async for event in self.pumpportal.subscribe():
             if self._stop.exists():
                 break
-            tx_type = str(event.get("txType", "")).lower()
-            if "migrat" in tx_type:
+            kind = route_event(event)
+            if kind == "migration":
                 self.handle_migration(event)
-            elif event.get("signature") and event.get("mint"):
+            elif kind == "trade":
                 self.handle_trade(event)
-            else:
+            elif kind == "new_token":
                 self.handle_new_token(event)
 
     async def _poll_loop(self) -> None:
