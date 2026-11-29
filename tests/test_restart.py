@@ -131,6 +131,32 @@ class TestStopCollect(unittest.TestCase):
             self.assertFalse(restart.stop_collect(tmp, timeout_s=0.3))
 
 
+class TestRestartCollect(unittest.TestCase):
+    def test_stop_file_removed_before_relaunch(self):
+        import threading
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "memebot.lock"
+            lock.touch()
+
+            def release():
+                time.sleep(0.5)
+                lock.unlink()
+
+            threading.Thread(target=release, daemon=True).start()
+            ok = restart.restart_collect(tmp, cmd=["/bin/sh", "-c", "echo ok"], log_name="c.log")
+            self.assertTrue(ok)
+            self.assertFalse((Path(tmp) / "STOP").exists())  # STOP supprimé avant relance
+            self.assertIn("ok", (Path(tmp) / "c.log").read_text())
+
+    def test_no_relaunch_when_lock_never_released(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "memebot.lock").touch()
+            ok = restart.restart_collect(tmp, cmd=["/bin/sh", "-c", "echo ok"],
+                                         log_name="c.log", timeout_s=0.3)
+            self.assertFalse(ok)
+            self.assertFalse((Path(tmp) / "c.log").exists())  # rien n'a été lancé
+
+
 class TestCertifiEnv(unittest.TestCase):
     def test_returns_dict_and_sets_ssl_cert_file_when_certifi_available(self):
         env = restart.certifi_env({})

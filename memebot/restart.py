@@ -90,13 +90,19 @@ def certifi_env(base_env=None):
     return env
 
 
-def restart_collect(project_dir, stop_file="STOP", lock_file="memebot.lock", env=None, log_name="collect.log") -> bool:
-    """Arrêt propre du collecteur (STOP) puis relance détachée. True si relancé."""
+def restart_collect(project_dir, stop_file="STOP", lock_file="memebot.lock", env=None,
+                    log_name="collect.log", cmd=None, timeout_s=30.0) -> bool:
+    """Arrêt propre du collecteur (STOP) puis relance détachée. True si relancé.
+
+    Le fichier STOP est supprimé avant la relance : sinon le nouveau collecteur
+    le verrait au démarrage et s'arrêterait aussitôt.
+    """
     stop_path, lock_path = plan_collect_restart(project_dir, stop_file, lock_file)
     stop_path.touch()
-    if not wait_lock_release(lock_path):
+    if not wait_lock_release(lock_path, timeout_s=timeout_s):
         return False
-    spawn_detached(["python3", "-m", "memebot.cli", "collect"], project_dir, log_name, env=env)
+    stop_path.unlink(missing_ok=True)
+    spawn_detached(cmd or ["python3", "-m", "memebot.cli", "collect"], project_dir, log_name, env=env)
     return True
 
 
