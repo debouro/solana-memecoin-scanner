@@ -233,40 +233,23 @@ def build_application(settings, conn):
                 "Seuil invalide. Réponds par un nombre, ex : 25000 ou 25k. (/alerte pour annuler)"
             )
             return
-        set_meta(conn, f"pending_watch_threshold:{chat_id}", repr(threshold))
-        keyboard = InlineKeyboardMarkup([
-            [
-                InlineKeyboardButton(f"📈 Hausse (mcap ≥ {fmt_usd(threshold)})", callback_data="watchdir:up"),
-                InlineKeyboardButton(f"📉 Baisse (mcap ≤ {fmt_usd(threshold)})", callback_data="watchdir:down"),
-            ]
-        ])
-        await update.message.reply_text(
-            f"Seuil {fmt_usd(threshold)} retenu pour <code>{mint}</code> — choisis la direction :",
-            parse_mode="HTML",
-            reply_markup=keyboard,
-        )
-
-    async def on_watchdir(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Choix de la direction (boutons 📈/📉) après /alerte <mint> + seuil."""
-        query = update.callback_query
-        if not auth.get_or_register_owner(conn, query.message.chat.id):
-            await query.answer("Accès restreint.")
-            return
-        await query.answer()
-        direction = query.data.split(":", 1)[1]
-        chat_id = query.message.chat.id
-        mint = get_meta(conn, f"pending_watch_alert:{chat_id}")
-        raw_thr = get_meta(conn, f"pending_watch_threshold:{chat_id}")
-        if not mint or not raw_thr:
-            await query.edit_message_text("Session expirée — recommence avec /alerte <mint>.")
-            return
-        threshold = float(raw_thr)
         set_meta(conn, f"pending_watch_alert:{chat_id}", None)
-        set_meta(conn, f"pending_watch_threshold:{chat_id}", None)
+        # direction auto : on compare le marketcap actuel du coin au seuil demandé
+        from .price import current_market_cap_usd
+        from .sources.coingecko import CoinGeckoSource
+        from .sources.dexscreener import DexScreenerSource
+        from .sources.solana_rpc import SolanaRpcSource
+
+        rpc = SolanaRpcSource(settings.solana_rpc_url, settings.pumpfun_program_id, settings.request_timeout_s)
+        dexscreener = DexScreenerSource(settings.dexscreener_base_url, settings.request_timeout_s, settings.dexscreener_max_addresses)
+        coingecko = CoinGeckoSource(settings.coingecko_base_url, settings.request_timeout_s)
+        mcap_now = await asyncio.to_thread(current_market_cap_usd, mint, rpc, dexscreener, coingecko)
+        direction = "down" if (mcap_now is not None and mcap_now > threshold) else "up"
         alert_id = db.add_watch_alert(conn, chat_id, mint, threshold, time.time(), direction=direction)
-        arrow = "📈 hausse (mcap ≥)" if direction == "up" else "📉 baisse (mcap ≤)"
-        await query.edit_message_text(
-            f"✅ Alerte #{alert_id} enregistrée : {arrow} {fmt_usd(threshold)} pour <code>{mint}</code>.",
+        arrow = "📈 hausse (mcap ≥ seuil)" if direction == "up" else "📉 baisse (mcap ≤ seuil)"
+        now_txt = f", mcap actuel : {fmt_usd(mcap_now)}" if mcap_now is not None else ", mcap actuel inconnu (hausse par défaut)"
+        await update.message.reply_text(
+            f"✅ Alerte #{alert_id} enregistrée : {arrow} à {fmt_usd(threshold)} pour <code>{mint}</code> ({now_txt}).",
             parse_mode="HTML",
         )
 
@@ -366,6 +349,5 @@ def build_application(settings, conn):
     app.add_handler(CommandHandler("alerte", alerte_cmd))
     app.add_handler(CommandHandler("alertes", alertes_cmd))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
-    app.add_handler(CallbackQueryHandler(on_watchdir, pattern=r"^watchdir:"))
     app.add_handler(CallbackQueryHandler(on_button))
     return app

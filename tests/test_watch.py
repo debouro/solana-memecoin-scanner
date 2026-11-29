@@ -23,13 +23,17 @@ class TestParseThreshold(unittest.TestCase):
 
 
 class TestFormatWatchAlert(unittest.TestCase):
-    def test_message_format(self):
-        text, buttons = watch.format_watch_alert("Gemwave", "GEM", 25000.0, "MintABC")
-        self.assertIn("Gemwave GEM", text)
-        self.assertIn("a atteint 25.0K $ de MarketCap !", text)
+    def test_message_format_up(self):
+        text, buttons = watch.format_watch_alert("Gemwave", "GEM", 25000.0, "MintABC", direction="up")
+        self.assertIn("Gemwave (GEM)", text)
+        self.assertIn("💰 <b>Gemwave (GEM)</b> est monté à 25.0K $ de MarketCap !", text)
         self.assertIn("CA : <code>MintABC</code>", text)
         self.assertIn("pas un conseil financier", text)
         self.assertEqual(buttons, [[("📈 Chart", "https://dexscreener.com/solana/MintABC")]])
+
+    def test_message_format_down(self):
+        text, _ = watch.format_watch_alert("Gemwave", "GEM", 18000.0, "MintABC", direction="down")
+        self.assertIn("a chuté à 18.0K $ de MarketCap !", text)
 
 
 class TestFireDue(unittest.TestCase):
@@ -73,7 +77,7 @@ class TestFireDue(unittest.TestCase):
         sent = []
         fired = watch.fire_due(self.conn, "MintABC", 13000.0, 2000.0, lambda *a: sent.append(a))
         self.assertEqual(len(fired), 1)
-        self.assertIn("a atteint 12.0K $ de MarketCap !", sent[0][1])
+        self.assertIn("est monté à 12.0K $ de MarketCap !", sent[0][1])
 
     def test_down_alert_fires_only_when_mcap_drops(self):
         # cas 2 : coin à 16k, alerte baisse à 14k -> rien à 16k, notif à 13.5k
@@ -83,8 +87,7 @@ class TestFireDue(unittest.TestCase):
         self.assertEqual(sent, [])
         fired = watch.fire_due(self.conn, "MintABC", 13500.0, 3000.0, lambda *a: sent.append(a))
         self.assertEqual(len(fired), 1)
-        self.assertIn("est passé sous 14.0K $ de MarketCap !", sent[0][1])
-        self.assertIn("📉", sent[0][1])
+        self.assertIn("a chuté à 14.0K $ de MarketCap !", sent[0][1])
 
     def test_up_alert_does_not_fire_on_drop(self):
         db.add_watch_alert(self.conn, 42, "MintABC", 12000.0, 1000.0, direction="up")

@@ -40,13 +40,16 @@ def is_due(alert, mcap_usd) -> bool:
 
 
 def format_watch_alert(name, symbol, threshold_usd, mint, direction="up"):
-    """Message de notification. 'up' : '<nom> a atteint <seuil> de MarketCap !' ;
-    'down' : '<nom> est passé sous <seuil> de MarketCap !'. Dans les deux cas : 'CA : <mint>'."""
-    title = " ".join(p for p in [name, symbol] if p) or mint[:12]
-    if direction == "down":
-        headline = f"📉 <b>{title}</b> est passé sous {fmt_usd(threshold_usd)} de MarketCap !"
+    """Message de notification. 'up' : '<Nom (SYM)> est monté à <seuil> de MarketCap !' ;
+    'down' : '<Nom (SYM)> a chuté à <seuil> de MarketCap !'. Dans les deux cas : 'CA : <mint>'."""
+    if name and symbol:
+        title = f"{name} ({symbol})"
     else:
-        headline = f"💰 <b>{title}</b> a atteint {fmt_usd(threshold_usd)} de MarketCap !"
+        title = name or symbol or mint[:12]
+    if direction == "down":
+        headline = f"💰 <b>{title}</b> a chuté à {fmt_usd(threshold_usd)} de MarketCap !"
+    else:
+        headline = f"💰 <b>{title}</b> est monté à {fmt_usd(threshold_usd)} de MarketCap !"
     text = (
         f"{headline}\n"
         f"CA : <code>{mint}</code>\n"

@@ -72,11 +72,12 @@ vérifier avec `ps aux | grep "memebot.cli" | grep -v grep`, logs dans `bot.log`
 
 1. Envoie `/alerte <mint>` au bot.
 2. Le bot demande le seuil au clavier : réponds par un nombre (`25000`, `25k`, `1.5m`…).
-3. Choisis la direction par boutons : **📈 hausse** (notifie quand mcap ≥ seuil — un saut
-   11k → 13k déclenche quand même l'alerte à 12k) ou **📉 baisse** (notifie quand mcap ≤ seuil).
+3. Le bot compare le **marketcap actuel** du coin (via son mint) au seuil : la direction est
+   déduite automatiquement — seuil > mcap actuel → 📈 **hausse** (mcap ≥ seuil, un saut
+   11k → 13k déclenche quand même l'alerte à 12k) ; seuil < mcap actuel → 📉 **baisse** (mcap ≤ seuil).
 4. Dès que le collecteur constate la condition, tu reçois :
-   `💰 <Nom> a atteint 25.0K $ de MarketCap !` (hausse) ou `📉 <Nom> est passé sous 25.0K $…` (baisse),
-   puis `CA : <mint>` (+ bouton 📈 Chart).
+   `💰 Nom (SYM) est monté à 25.0K $ de MarketCap !` (hausse) ou
+   `💰 Nom (SYM) a chuté à 25.0K $ de MarketCap !` (baisse), puis `CA : <mint>` (+ bouton 📈 Chart).
 
 Chaque alerte ne se déclenche qu'une fois ; plusieurs seuils par coin sont possibles.
 `/alertes` liste tes alertes actives. Ce sont des notifications PAPER (aucun ordre, pas un conseil financier).
