@@ -348,4 +348,14 @@ class Collector:
             await asyncio.sleep(self.s.poll_interval_s)
 
     async def run(self) -> None:
-        await asyncio.gather(self._ws_loop(), self._poll_loop())
+        ws_task = asyncio.create_task(self._ws_loop())
+        poll_task = asyncio.create_task(self._poll_loop())
+
+        async def watch_stop():
+            # STOP doit être honoré même si la boucle WS est bloquée sans événement entrant
+            while not self._stop.exists():
+                await asyncio.sleep(1.0)
+            ws_task.cancel()
+            poll_task.cancel()
+
+        await asyncio.gather(ws_task, poll_task, watch_stop(), return_exceptions=True)

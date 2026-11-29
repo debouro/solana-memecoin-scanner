@@ -157,13 +157,17 @@ class TestRestartCollect(unittest.TestCase):
                 time.sleep(0.1)
             self.assertIn("ok", content)
 
-    def test_no_relaunch_when_lock_held_by_live_process(self):
+    def test_sigterm_fallback_when_collector_ignores_stop(self):
+        # verrou tenu par un processus vivant qui ne lit pas STOP : SIGTERM -> il meurt -> relance OK
         with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "memebot.lock").write_text(str(os.getpid()))  # verrou tenu par un vivant
-            ok = restart.restart_collect(tmp, cmd=["/bin/sh", "-c", "echo ok"],
-                                         log_name="c.log", timeout_s=0.3)
-            self.assertFalse(ok)
-            self.assertFalse((Path(tmp) / "c.log").exists())  # rien n'a été lancé
+            sleeper = subprocess.Popen(["/bin/sh", "-c", "sleep 60"])
+            (Path(tmp) / "memebot.lock").write_text(str(sleeper.pid))
+            ok = restart.restart_collect(tmp, cmd=["/bin/sh", "-c", "echo ok"], log_name="c.log",
+                                         timeout_s=0.2, term_wait_s=3.0, kill_wait_s=1.0)
+            self.assertTrue(ok)
+            self.assertFalse((Path(tmp) / "STOP").exists())
+            sleeper.wait(timeout=5)  # le SIGTERM l'a tué
+            self.assertIsNotNone(sleeper.poll())
 
 
 class TestCollecteurState(unittest.TestCase):

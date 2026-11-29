@@ -6,6 +6,7 @@ Les processus détachés reçoivent SSL_CERT_FILE (bundle certifi) automatiqueme
 """
 
 import os
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -108,21 +109,34 @@ def certifi_env(base_env=None):
 
 
 def restart_collect(project_dir, stop_file="STOP", lock_file="memebot.lock", env=None,
-                    log_name="collect.log", cmd=None, timeout_s=30.0) -> bool:
-    """Arrêt propre du collecteur (STOP) puis relance détachée. True si relancé.
+                    log_name="collect.log", cmd=None, timeout_s=30.0,
+                    term_wait_s=10.0, kill_wait_s=5.0) -> bool:
+    """Arrêt du collecteur (STOP, puis SIGTERM, puis SIGKILL si besoin) et relance détachée.
 
-    Le fichier STOP est supprimé avant la relance : sinon le nouveau collecteur
-    le verrait au démarrage et s'arrêterait aussitôt.
+    True si relancé. Le fichier STOP est supprimé avant la relance : sinon le nouveau
+    collecteur le verrait au démarrage et s'arrêterait aussitôt.
     """
     stop_path, lock_path = plan_collect_restart(project_dir, stop_file, lock_file)
     if lock_path.exists() and not lock_pid_alive(lock_path):
         lock_path.unlink(missing_ok=True)  # verrou périmé (processus tué ex: pkill) : on le nettoie
     stop_path.touch()
     if not wait_lock_release(lock_path, timeout_s=timeout_s):
-        if lock_path.exists() and not lock_pid_alive(lock_path):
-            lock_path.unlink(missing_ok=True)
-        else:
+        pid = lock_pid(lock_path)
+        if pid is not None:
+            # le collecteur ne réagit pas au STOP (boucle WS bloquée) : SIGTERM propre, puis SIGKILL
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            if not wait_lock_release(lock_path, timeout_s=term_wait_s):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                wait_lock_release(lock_path, timeout_s=kill_wait_s)
+        if lock_path.exists() and lock_pid_alive(lock_path):
             return False
+        lock_path.unlink(missing_ok=True)
     stop_path.unlink(missing_ok=True)
     spawn_detached(cmd or ["python3", "-m", "memebot.cli", "collect"], project_dir, log_name, env=env)
     return True
@@ -133,11 +147,18 @@ def state_emoji(state: str) -> str:
     return {"running": "🟢", "restarting": "🟡", "down": "🔴"}.get(state, "⚪")
 
 
+def lock_pid(lock_path):
+    """PID contenu dans le fichier verrou, ou None."""
+    try:
+        return int(Path(lock_path).read_text().strip())
+    except (OSError, ValueError):
+        return None
+
+
 def lock_pid_alive(lock_path) -> bool:
     """True si le PID écrit dans le fichier verrou correspond à un processus vivant."""
-    try:
-        pid = int(Path(lock_path).read_text().strip())
-    except (OSError, ValueError):
+    pid = lock_pid(lock_path)
+    if pid is None:
         return False
     try:
         os.kill(pid, 0)
