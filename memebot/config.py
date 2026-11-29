@@ -13,13 +13,15 @@ def _load_dotenv(path=None) -> None:
     candidates = [path] if path is not None else [Path(".env"), Path(__file__).resolve().parent.parent / ".env"]
     for candidate in candidates:
         if candidate is not None and Path(candidate).is_file():
+            # dans un même fichier, la DERNIÈRE occurrence d'une clé gagne (comme python-dotenv)
+            values = {}
             for line in Path(candidate).read_text(encoding="utf-8").splitlines():
                 line = line.strip()
                 if not line or line.startswith("#") or "=" not in line:
                     continue
                 key, _, value = line.partition("=")
-                key = key.strip()
-                value = value.strip().strip('"').strip("'")
+                values[key.strip()] = value.strip().strip('"').strip("'")
+            for key, value in values.items():
                 if key and key not in os.environ:
                     os.environ[key] = value
             return

@@ -37,6 +37,15 @@ class TestDotenv(unittest.TestCase):
     def test_missing_file_is_ignored(self):
         config._load_dotenv(Path("/nonexistent/.env"))  # ne doit pas lever d'erreur
 
+    def test_last_occurrence_wins_in_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text("TEST_DOTENV_DUP=0\nTEST_DOTENV_DUP=1\n", encoding="utf-8")
+            os.environ.pop("TEST_DOTENV_DUP", None)
+            config._load_dotenv(env_file)
+            self.assertEqual(os.environ["TEST_DOTENV_DUP"], "1")
+            os.environ.pop("TEST_DOTENV_DUP", None)
+
 
 if __name__ == "__main__":
     unittest.main()
