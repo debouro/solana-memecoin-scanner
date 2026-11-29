@@ -102,6 +102,28 @@ def main(argv=None) -> None:
                 continue
             trades = txparse.parse_trade_tx(tx) if tx else []
             print(f"  {s[:16]}... -> {trades[:2] if trades else 'aucun trade pump.fun détecté'}")
+        if sigs:
+            try:
+                tx = rpc.get_transaction(sigs[0])
+            except Exception as exc:
+                tx = None
+            if tx:
+                txobj = tx.get("transaction")
+                msg = txobj[1] if isinstance(txobj, list) and len(txobj) > 1 else (txobj or {}).get("message", {})
+                ixs = list((msg or {}).get("instructions", []))
+                for inner in (tx.get("meta") or {}).get("innerInstructions", []):
+                    ixs.extend(inner.get("instructions", []))
+                progs = {}
+                for ix in ixs:
+                    progs[ix.get("programId")] = progs.get(ix.get("programId"), 0) + 1
+                print(f"debug tx[0]: {len(ixs)} instructions, programIds: {progs}")
+                for ix in ixs:
+                    if ix.get("programId") == txparse.PUMPFUN_PROGRAM_ID:
+                        for data in txparse.ix_data_candidates(ix):
+                            print(f"  pumpfun ix data[:8]={data[:8].hex()} len={len(data)} "
+                                  f"buy={data[:8] == txparse.BUY_DISCRIMINATOR} "
+                                  f"sell={data[:8] == txparse.SELL_DISCRIMINATOR}")
+                        break
     elif args.cmd == "daily-check":
         from . import db
         from .daily_check import daily_check, format_report
