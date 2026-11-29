@@ -143,6 +143,22 @@ class TestParseTradeTx(unittest.TestCase):
         self.assertEqual(trades[0]["side"], "sell")
         self.assertAlmostEqual(trades[0]["sol_amount"], 0.3, places=9)
 
+    def test_fallback_uses_biggest_sol_delta_not_payer(self):
+        # le payeur (keys[0]) ne bouge pas, mais un autre compte perd 0.7 SOL -> c'est l'acheteur
+        raw = bytes.fromhex("0830be07b644b7e5")
+        tx = make_tx([{"programId": txparse.PUMPFUN_PROGRAM_ID, "data": txparse.b58encode(raw)}],
+                     keys=("Payer111", "Buyer222"))
+        tx["meta"]["preBalances"] = [10**9, 10**9] + [0] * 4
+        tx["meta"]["postBalances"] = [10**9 - 5000, 10**9 - 700_005_000] + [0] * 4
+        tx["meta"]["fee"] = 5000
+        # accountKeys doivent couvrir les indices utilisés
+        tx["transaction"]["message"]["accountKeys"] = ["Payer111", "Buyer222"] + ["Other"] * 4
+        trades = txparse.parse_trade_tx(tx)
+        self.assertEqual(len(trades), 1)
+        self.assertEqual(trades[0]["side"], "buy")
+        self.assertEqual(trades[0]["trader"], "Buyer222")
+        self.assertAlmostEqual(trades[0]["sol_amount"], 0.7, places=6)
+
     def test_inner_instructions_counted(self):
         tx = make_tx([], pre=10**9, post=10**9 - 100_000_000)
         tx["meta"]["innerInstructions"] = [

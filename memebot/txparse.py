@@ -108,10 +108,22 @@ def parse_trade_tx(tx: dict, program_id: str = PUMPFUN_PROGRAM_ID):
                                    "sol_amount": abs(sol_delta) if sol_delta > 0 else 0.0})
                 break
     if not trades:
-        # repli robuste : variation du solde SOL du payeur (le fee est ~0.000005 SOL)
-        if sol_delta < -fee:
-            trades.append({"side": "buy", "token_amount": None, "sol_amount": abs(sol_delta) - fee})
-        elif sol_delta > 0:
-            trades.append({"side": "sell", "token_amount": None, "sol_amount": sol_delta})
+        # repli robuste : compte avec la plus forte variation de solde SOL (le vrai acheteur/vendeur,
+        # pas forcément le payeur en cas de bundle/CPI) ; fee ~0.000005 SOL
+        pre_b = meta.get("preBalances") or []
+        post_b = meta.get("postBalances") or []
+        deltas = [(p - q) for p, q in zip(post_b, pre_b)]
+        fee_lamports = meta.get("fee") or 5000
+        if deltas:
+            i_min = min(range(len(deltas)), key=lambda i: deltas[i])
+            i_max = max(range(len(deltas)), key=lambda i: deltas[i])
+            if deltas[i_min] < -fee_lamports:
+                trader = keys[i_min] if i_min < len(keys) else trader
+                trades.append({"side": "buy", "token_amount": None,
+                               "sol_amount": (-deltas[i_min] - fee_lamports) / LAMPORTS_PER_SOL})
+            elif deltas[i_max] > 0:
+                trader = keys[i_max] if i_max < len(keys) else trader
+                trades.append({"side": "sell", "token_amount": None,
+                               "sol_amount": deltas[i_max] / LAMPORTS_PER_SOL})
     return [{"side": t["side"], "sol_amount": t["sol_amount"], "token_amount": t["token_amount"],
              "trader": trader, "is_bundle": bundle} for t in trades]
