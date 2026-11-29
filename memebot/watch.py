@@ -1,5 +1,6 @@
 """Alertes personnalisées de seuil de marketcap (/alerte <mint> puis seuil au clavier).
 
+Deux directions : 'up' (📈 notifie quand mcap >= seuil) et 'down' (📉 notifie quand mcap <= seuil).
 Ce sont des notifications purement informatives (PAPER) : aucun ordre, aucun conseil.
 """
 
@@ -8,6 +9,7 @@ import re
 from . import db
 from .alerts import DEXSCREENER_TOKEN_URL, fmt_usd
 
+DIRECTIONS = ("up", "down")
 _THRESHOLD_RE = re.compile(r"(\d+(?:[.,]\d+)?)(k|m)?$")
 
 
@@ -28,11 +30,25 @@ def parse_threshold(text):
     return value if value > 0 else None
 
 
-def format_watch_alert(name, symbol, threshold_usd, mint):
-    """Message de notification : '<nom> a atteint <seuil> de MarketCap !' + 'CA : <mint>'."""
+def is_due(alert, mcap_usd) -> bool:
+    """'up' : mcap >= seuil (détecte aussi les sauts 11k -> 13k) ; 'down' : mcap <= seuil."""
+    if mcap_usd is None:
+        return False
+    if alert.get("direction", "up") == "down":
+        return mcap_usd <= alert["threshold_usd"]
+    return mcap_usd >= alert["threshold_usd"]
+
+
+def format_watch_alert(name, symbol, threshold_usd, mint, direction="up"):
+    """Message de notification. 'up' : '<nom> a atteint <seuil> de MarketCap !' ;
+    'down' : '<nom> est passé sous <seuil> de MarketCap !'. Dans les deux cas : 'CA : <mint>'."""
     title = " ".join(p for p in [name, symbol] if p) or mint[:12]
+    if direction == "down":
+        headline = f"📉 <b>{title}</b> est passé sous {fmt_usd(threshold_usd)} de MarketCap !"
+    else:
+        headline = f"💰 <b>{title}</b> a atteint {fmt_usd(threshold_usd)} de MarketCap !"
     text = (
-        f"💰 <b>{title}</b> a atteint {fmt_usd(threshold_usd)} de MarketCap !\n"
+        f"{headline}\n"
         f"CA : <code>{mint}</code>\n"
         "\n"
         "Notification PAPER — pas un conseil financier."
@@ -49,10 +65,12 @@ def fire_due(conn, mint, mcap_usd, now, send):
     fired = []
     if mcap_usd is None:
         return fired
-    for row in db.due_watch_alerts(conn, mint, mcap_usd):
+    for row in db.due_watch_alerts(conn, mint):
+        if not is_due(row, mcap_usd):
+            continue
         coin = conn.execute("SELECT name, symbol FROM coins WHERE mint=?", (mint,)).fetchone()
         name, symbol = (coin[0], coin[1]) if coin else (None, None)
-        text, buttons = format_watch_alert(name, symbol, row["threshold_usd"], mint)
+        text, buttons = format_watch_alert(name, symbol, row["threshold_usd"], mint, row.get("direction", "up"))
         send(row["chat_id"], text, buttons)
         db.mark_watch_fired(conn, row["id"], now)
         fired.append(row["id"])

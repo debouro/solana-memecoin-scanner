@@ -89,7 +89,8 @@ CREATE TABLE IF NOT EXISTS watch_alerts (
     threshold_usd REAL NOT NULL,
     created_at REAL NOT NULL,
     fired_at REAL,
-    active INTEGER NOT NULL DEFAULT 1
+    active INTEGER NOT NULL DEFAULT 1,
+    direction TEXT NOT NULL DEFAULT 'up'
 );
 """
 
@@ -103,7 +104,15 @@ def connect(path: str | Path) -> sqlite3.Connection:
 
 def init_db(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
+    _migrate(conn)
     conn.commit()
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Ajoute les colonnes manquantes sur les bases créées avant leur introduction."""
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(watch_alerts)").fetchall()}
+    if "direction" not in cols:
+        conn.execute("ALTER TABLE watch_alerts ADD COLUMN direction TEXT NOT NULL DEFAULT 'up'")
 
 
 def set_meta(conn: sqlite3.Connection, key: str, value) -> None:
@@ -218,24 +227,28 @@ def latest_verdict(conn):
     return {"computed_at": row[0], "verdict": row[1], "details": json.loads(row[2])}
 
 
-def add_watch_alert(conn, chat_id, mint, threshold_usd, created_at) -> int:
+def add_watch_alert(conn, chat_id, mint, threshold_usd, created_at, direction="up") -> int:
+    if direction not in ("up", "down"):
+        raise ValueError(f"direction invalide: {direction}")
     cur = conn.execute(
-        "INSERT INTO watch_alerts(chat_id, mint, threshold_usd, created_at) VALUES (?, ?, ?, ?)",
-        (int(chat_id), mint, threshold_usd, created_at),
+        "INSERT INTO watch_alerts(chat_id, mint, threshold_usd, created_at, direction) VALUES (?, ?, ?, ?, ?)",
+        (int(chat_id), mint, threshold_usd, created_at, direction),
     )
     conn.commit()
     return cur.lastrowid
 
 
-def due_watch_alerts(conn, mint, mcap_usd):
-    """Alertes personnalisées actives, non déclenchées, dont le seuil est atteint."""
+def due_watch_alerts(conn, mint):
+    """Alertes personnalisées actives et non déclenchées pour ce mint (le filtrage
+    par direction/seuil se fait dans watch.is_due, au moment du polling)."""
     rows = conn.execute(
-        "SELECT id, chat_id, mint, threshold_usd, created_at FROM watch_alerts "
-        "WHERE mint=? AND active=1 AND fired_at IS NULL AND threshold_usd <= ? ORDER BY threshold_usd",
-        (mint, mcap_usd),
+        "SELECT id, chat_id, mint, threshold_usd, created_at, direction FROM watch_alerts "
+        "WHERE mint=? AND active=1 AND fired_at IS NULL ORDER BY threshold_usd",
+        (mint,),
     ).fetchall()
     return [
-        {"id": r[0], "chat_id": r[1], "mint": r[2], "threshold_usd": r[3], "created_at": r[4]}
+        {"id": r[0], "chat_id": r[1], "mint": r[2], "threshold_usd": r[3],
+         "created_at": r[4], "direction": r[5] or "up"}
         for r in rows
     ]
 
@@ -246,13 +259,13 @@ def mark_watch_fired(conn, alert_id, fired_at) -> None:
 
 
 def list_watch_alerts(conn, active_only=False):
-    sql = "SELECT id, chat_id, mint, threshold_usd, created_at, fired_at, active FROM watch_alerts"
+    sql = "SELECT id, chat_id, mint, threshold_usd, created_at, fired_at, active, direction FROM watch_alerts"
     if active_only:
         sql += " WHERE active=1"
     sql += " ORDER BY id"
     return [
         {"id": r[0], "chat_id": r[1], "mint": r[2], "threshold_usd": r[3],
-         "created_at": r[4], "fired_at": r[5], "active": r[6]}
+         "created_at": r[4], "fired_at": r[5], "active": r[6], "direction": r[7] or "up"}
         for r in conn.execute(sql).fetchall()
     ]
 
