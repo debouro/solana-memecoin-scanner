@@ -18,9 +18,10 @@ class TestHolderStats(unittest.TestCase):
         ]
         stats = compute_holder_stats(trades, creator="C")
         self.assertEqual(stats["holders"], 3)
-        self.assertAlmostEqual(stats["top_wallet_weight"], 600 / 900)
+        # A a vendu 40 -> solde net 60 ; total = 60 + 300 + 600 = 960
+        self.assertAlmostEqual(stats["top_wallet_weight"], 600 / 960)
         self.assertAlmostEqual(stats["top10_weight"], 1.0)  # 3 holders < 10
-        self.assertAlmostEqual(stats["creator_share"], 600 / 900)
+        self.assertAlmostEqual(stats["creator_share"], 600 / 960)
 
     def test_seller_fully_out(self):
         trades = [
