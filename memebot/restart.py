@@ -156,7 +156,7 @@ def lock_pid(lock_path):
 
 
 def lock_pid_alive(lock_path) -> bool:
-    """True si le PID écrit dans le fichier verrou correspond à un processus vivant."""
+    """True si le PID du fichier verrou correspond à un processus vivant (un zombie = mort)."""
     pid = lock_pid(lock_path)
     if pid is None:
         return False
@@ -166,6 +166,14 @@ def lock_pid_alive(lock_path) -> bool:
         return False
     except PermissionError:
         return True
+    try:  # zombie : os.kill(pid, 0) réussit encore, mais le processus est mort
+        out = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "stat="], capture_output=True, text=True, timeout=5
+        ).stdout.strip()
+        if out.startswith("Z"):
+            return False
+    except Exception:
+        pass
     return True
 
 
