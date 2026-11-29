@@ -3,6 +3,7 @@
 Utilisé pour alimenter la table trades -> signaux (bundles, acheteurs uniques, ventes du créateur).
 """
 
+import base64
 import struct
 
 PUMPFUN_PROGRAM_ID = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
@@ -33,6 +34,22 @@ def b58encode(b: bytes) -> str:
     return "1" * pad + out
 
 
+def ix_data(ix: dict) -> bytes:
+    """Décode le champ data d'une instruction : base58 (json/base58), base64, ou paire [data, enc]."""
+    d = ix.get("data")
+    if isinstance(d, (list, tuple)) and len(d) == 2:
+        raw, enc = d
+        if enc == "base64":
+            return base64.b64decode(raw)
+        return b58decode(raw)
+    if isinstance(d, str):
+        try:
+            return b58decode(d)
+        except ValueError:
+            return base64.b64decode(d)
+    return b""
+
+
 def parse_trade_tx(tx: dict, program_id: str = PUMPFUN_PROGRAM_ID):
     """Extrait les trades pump.fun d'une transaction RPC (format JSON standard).
 
@@ -57,7 +74,7 @@ def parse_trade_tx(tx: dict, program_id: str = PUMPFUN_PROGRAM_ID):
     for ix in ixs:
         if ix.get("programId") != program_id:
             continue
-        data = b58decode(ix.get("data", ""))
+        data = ix_data(ix)
         if len(data) < 8:
             continue
         disc = data[:8]

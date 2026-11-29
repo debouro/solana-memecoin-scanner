@@ -65,6 +65,18 @@ class TestParseTradeTx(unittest.TestCase):
         tx = make_tx([{"programId": "11111111111111111111111111111111", "data": txparse.b58encode(b"xx")}])
         self.assertEqual(txparse.parse_trade_tx(tx), [])
 
+    def test_data_base64_and_pair_forms(self):
+        import base64
+        raw = txparse.BUY_DISCRIMINATOR + struct.pack("<QQ", 1_000_000, 100_000_000)
+        # forme base64 (string)
+        tx = make_tx([{"programId": txparse.PUMPFUN_PROGRAM_ID,
+                       "data": base64.b64encode(raw).decode()}])
+        self.assertEqual(txparse.parse_trade_tx(tx)[0]["side"], "buy")
+        # forme paire [data, "base64"] (jsonParsed)
+        tx = make_tx([{"programId": txparse.PUMPFUN_PROGRAM_ID,
+                       "data": [base64.b64encode(raw).decode(), "base64"]}])
+        self.assertEqual(txparse.parse_trade_tx(tx)[0]["side"], "buy")
+
     def test_inner_instructions_counted(self):
         tx = make_tx([], pre=10**9, post=10**9 - 100_000_000)
         tx["meta"]["innerInstructions"] = [

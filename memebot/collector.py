@@ -351,6 +351,7 @@ class Collector:
                 ).fetchone()
             ]
             count = 0
+            parsed = 0
             for sig in new_sigs[: self.TRADE_TX_PER_COIN]:
                 try:
                     tx = self.rpc.get_transaction(sig)
@@ -358,7 +359,14 @@ class Collector:
                     continue
                 if not tx:
                     continue
-                for t in txparse.parse_trade_tx(tx):
+                try:
+                    trades = txparse.parse_trade_tx(tx)
+                except Exception as exc:  # une tx mal formée ne bloque pas la boucle
+                    self.journal.append({"type": "trade_parse_error", "mint": mint, "sig": sig,
+                                         "error": str(exc), "ts": ts})
+                    continue
+                parsed += len(trades)
+                for t in trades:
                     if db.insert_trade(
                         self.conn, signature=sig, mint=mint, ts=tx.get("blockTime") or ts,
                         side=t["side"], sol_amount=t["sol_amount"], token_amount=t["token_amount"],
@@ -366,8 +374,9 @@ class Collector:
                         is_bundle=int(t["is_bundle"]),
                     ):
                         count += 1
-            if count:
-                self.journal.append({"type": "trades", "mint": mint, "count": count, "ts": ts})
+            if new_sigs:
+                self.journal.append({"type": "trade_poll", "mint": mint, "sigs": len(sigs),
+                                     "new": len(new_sigs), "parsed": parsed, "inserted": count, "ts": ts})
 
     async def _ws_loop(self) -> None:
         backoff = 1.0
