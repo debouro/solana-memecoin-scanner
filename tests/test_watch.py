@@ -61,7 +61,7 @@ class TestFireDue(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         chat_id, text, buttons = sent[0]
         self.assertEqual(chat_id, 42)
-        self.assertIn("a atteint 20.0K $ de MarketCap !", text)
+        self.assertIn("est monté à 20.0K $ de MarketCap !", text)
         # déjà déclenchée : ne repart pas
         fired2 = watch.fire_due(self.conn, "MintABC", 30000.0, 3000.0, lambda *a: sent.append(a))
         self.assertEqual(fired2, [])
