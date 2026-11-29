@@ -6,9 +6,10 @@ from pathlib import Path
 def _load_dotenv(path=None) -> None:
     """Charge un fichier .env (lignes KEY=VALUE) dans os.environ.
 
-    Sans jamais écraser une variable déjà définie dans l'environnement réel.
-    Appelé automatiquement à l'import : le fichier .env à la racine du projet
-    est donc lu au démarrage, le token n'étant jamais écrit dans le code.
+    Le fichier .env est la source de vérité du projet : il ÉCRASE les variables héritées
+    de l'environnement (sinon un export accidentel dans un shell se propagerait à tous les
+    processus relancés par /maj et .env serait ignoré).
+    Appelé automatiquement à l'import : le token n'est jamais écrit dans le code.
     """
     candidates = [path] if path is not None else [Path(".env"), Path(__file__).resolve().parent.parent / ".env"]
     for candidate in candidates:
@@ -22,7 +23,7 @@ def _load_dotenv(path=None) -> None:
                 key, _, value = line.partition("=")
                 values[key.strip()] = value.strip().strip('"').strip("'")
             for key, value in values.items():
-                if key and key not in os.environ:
+                if key:
                     os.environ[key] = value
             return
 

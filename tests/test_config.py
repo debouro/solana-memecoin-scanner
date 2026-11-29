@@ -25,13 +25,15 @@ class TestDotenv(unittest.TestCase):
             os.environ.pop("AUTRE", None)
             os.environ.pop("VIDE", None)
 
-    def test_load_dotenv_does_not_override_existing(self):
+    def test_dotenv_wins_over_inherited_env(self):
+        # .env est la source de vérité : il écrase une variable héritée de l'environnement
+        # (sinon un export dans un shell se propagerait à tous les processus relancés)
         os.environ["TEST_DOTENV_KEEP"] = "originale"
         with tempfile.TemporaryDirectory() as tmp:
             env_file = Path(tmp) / ".env"
             env_file.write_text('TEST_DOTENV_KEEP="modifiee"\n', encoding="utf-8")
             config._load_dotenv(env_file)
-            self.assertEqual(os.environ["TEST_DOTENV_KEEP"], "originale")
+            self.assertEqual(os.environ["TEST_DOTENV_KEEP"], "modifiee")
             os.environ.pop("TEST_DOTENV_KEEP", None)
 
     def test_missing_file_is_ignored(self):
