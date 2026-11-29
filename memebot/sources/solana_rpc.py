@@ -8,7 +8,7 @@ import base64
 import requests
 from solders.pubkey import Pubkey
 
-from ..rpcclient import RpcClient
+from ..rpcclient import RpcClient, RpcError
 
 
 class SolanaRpcSource:
@@ -41,8 +41,14 @@ class SolanaRpcSource:
         return [s["signature"] for s in result]
 
     def get_transaction(self, signature: str):
-        # base64 : compatible transactions versionnées (v0) ; data des instructions en base64
-        return self._post("getTransaction", [signature, {"encoding": "base64", "maxSupportedTransactionVersion": 0}])
+        # base64 : compatible tx versionnées ; pump.fun émet du v1 -> maxSupportedTransactionVersion=1,
+        # avec repli sur 0 si le nœud ne le supporte pas
+        try:
+            return self._post("getTransaction", [signature, {"encoding": "base64", "maxSupportedTransactionVersion": 1}])
+        except RpcError as exc:
+            if "version" in str(exc).lower():
+                return self._post("getTransaction", [signature, {"encoding": "base64", "maxSupportedTransactionVersion": 0}])
+            raise
 
     def get_bonding_curves(self, mints: list, chunk: int = 100) -> dict:
         """Batch : {mint: bytes | None} via getMultipleAccounts (100 comptes max par appel)."""
