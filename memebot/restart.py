@@ -22,10 +22,12 @@ def spawn_detached(cmd, cwd, log_name, env=None):
     """Lance une commande détachée (nouvelle session, sortie dans <cwd>/<log_name>)."""
     cwd = Path(cwd)
     log = open(cwd / log_name, "ab")
-    return subprocess.Popen(
+    proc = subprocess.Popen(
         cmd, cwd=str(cwd), stdout=log, stderr=subprocess.STDOUT,
         start_new_session=True, env=env,
     )
+    log.close()  # le fils garde son descripteur ; on ferme notre copie
+    return proc
 
 
 def wait_lock_release(lock_path, timeout_s=30.0, step_s=1.0) -> bool:

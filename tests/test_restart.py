@@ -146,7 +146,15 @@ class TestRestartCollect(unittest.TestCase):
             ok = restart.restart_collect(tmp, cmd=["/bin/sh", "-c", "echo ok"], log_name="c.log")
             self.assertTrue(ok)
             self.assertFalse((Path(tmp) / "STOP").exists())  # STOP supprimé avant relance
-            self.assertIn("ok", (Path(tmp) / "c.log").read_text())
+            content = ""
+            for _ in range(30):  # attendre que le fils écrive son log
+                log_path = Path(tmp) / "c.log"
+                if log_path.exists():
+                    content = log_path.read_text()
+                    if "ok" in content:
+                        break
+                time.sleep(0.1)
+            self.assertIn("ok", content)
 
     def test_no_relaunch_when_lock_never_released(self):
         with tempfile.TemporaryDirectory() as tmp:
