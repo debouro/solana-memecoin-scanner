@@ -65,8 +65,11 @@ def build_application(settings, conn):
         if not is_owner(update):
             return
         c = counts(conn)
+        state = restart_mod.collecteur_state(conn, restart_mod.PROJECT_DIR)
+        etat = {"running": "actif (verrou présent)", "restarting": "redémarrage en cours…", "down": "ARRÊTÉ"}[state]
         await update.message.reply_text(
-            "État du collecteur :\n" + "\n".join(f"- {k}: {v}" for k, v in c.items())
+            f"Collecteur : {restart_mod.state_emoji(state)} {etat}\n"
+            "Compteurs :\n" + "\n".join(f"- {k}: {v}" for k, v in c.items())
         )
 
     async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -102,7 +105,11 @@ def build_application(settings, conn):
         screen = query.data.split(":", 1)[1]
         if screen == "sante":
             c = counts(conn)
-            text = "Écran Santé :\n" + "\n".join(f"- {k}: {v}" for k, v in c.items())
+            state = restart_mod.collecteur_state(conn, restart_mod.PROJECT_DIR)
+            text = (
+                f"Écran Santé — Collecteur : {restart_mod.state_emoji(state)} {state}\n"
+                + "\n".join(f"- {k}: {v}" for k, v in c.items())
+            )
         elif screen == "alertes":
             v = latest_verdict(conn)
             if v and v["verdict"] == "confirmé":

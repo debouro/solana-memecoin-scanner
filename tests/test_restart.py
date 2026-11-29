@@ -238,6 +238,14 @@ class TestPipInstall(unittest.TestCase):
             self.assertTrue(out)
 
 
+class TestStateEmoji(unittest.TestCase):
+    def test_mapping(self):
+        self.assertEqual(restart.state_emoji("running"), "🟢")
+        self.assertEqual(restart.state_emoji("restarting"), "🟡")
+        self.assertEqual(restart.state_emoji("down"), "🔴")
+        self.assertEqual(restart.state_emoji("inconnu"), "⚪")
+
+
 class TestCertifiEnv(unittest.TestCase):
     def test_returns_dict_and_sets_ssl_cert_file_when_certifi_available(self):
         env = restart.certifi_env({})

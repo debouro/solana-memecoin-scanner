@@ -128,6 +128,11 @@ def restart_collect(project_dir, stop_file="STOP", lock_file="memebot.lock", env
     return True
 
 
+def state_emoji(state: str) -> str:
+    """Emoji d'état du collecteur : 🟢 actif, 🟡 redémarrage en cours, 🔴 arrêté."""
+    return {"running": "🟢", "restarting": "🟡", "down": "🔴"}.get(state, "⚪")
+
+
 def lock_pid_alive(lock_path) -> bool:
     """True si le PID écrit dans le fichier verrou correspond à un processus vivant."""
     try:
