@@ -34,9 +34,10 @@ class TestAnalyzePipeline(unittest.TestCase):
                            top10_weight=None, creator_share=None)
         db.insert_post_migration_price(self.conn, mint="MintA", ts=1100.0, offset_label="+60s",
                                         price_usd=2.5, liquidity_usd=None, volume_usd=None)
-        db.insert_trade(self.conn, signature="s1", mint="MintA", ts=1050.0, side="buy",
+        # signaux calculés à t_decision=1000 : les trades doivent être AVANT (anti-fuite)
+        db.insert_trade(self.conn, signature="s1", mint="MintA", ts=950.0, side="buy",
                         sol_amount=1.0, token_amount=1000.0, trader="Buyer1")
-        db.insert_trade(self.conn, signature="s2", mint="MintA", ts=1060.0, side="buy",
+        db.insert_trade(self.conn, signature="s2", mint="MintA", ts=960.0, side="buy",
                         sol_amount=2.0, token_amount=2000.0, trader="Buyer2", is_bundle=1)
 
         n_labels = analyze.run_labels(self.conn, self.settings)
