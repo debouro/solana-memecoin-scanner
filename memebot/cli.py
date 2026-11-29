@@ -92,6 +92,29 @@ def main(argv=None) -> None:
         print(f"bonding curve: {addr}")
         raw = rpc.get_bonding_curve(args.mint)
         print(f"compte bonding curve: {'présent' if raw else 'ABSENT'}")
+        if raw:
+            from memebot import bonding
+            bc = bonding.parse_bonding_curve(raw)
+            print(f"  vtr={bc.virtual_token_reserves} vsr={bc.virtual_sol_reserves} "
+                  f"rtr={bc.real_token_reserves} rsr={bc.real_sol_reserves}")
+            print(f"  supply={bc.token_total_supply} complete={bc.complete} "
+                  f"type={bonding.curve_type(bc.token_total_supply)}")
+            mcap_sol, _ = bonding.market_cap(bc, None)
+            print(f"  mcap calculee (SOL): {mcap_sol}")
+        from .sources.coingecko import CoinGeckoSource
+        from .sources.dexscreener import DexScreenerSource
+        gecko = CoinGeckoSource(settings.coingecko_base_url, settings.request_timeout_s)
+        dex = DexScreenerSource(settings.dexscreener_base_url, settings.request_timeout_s, settings.dexscreener_max_addresses)
+        try:
+            print(f"  SOL/USD (coingecko): {gecko.sol_price_usd()}")
+        except Exception as exc:
+            print(f"  coingecko ERREUR: {exc}")
+        pair = dex.token_prices([args.mint]).get(args.mint)
+        if pair:
+            print(f"  dexscreener: priceUsd={pair.get('priceUsd')} marketCap={pair.get('marketCap')} "
+                  f"liquidity={pair.get('liquidity')} dex={pair.get('dexId')}")
+        else:
+            print("  dexscreener: aucune paire")
         sigs = rpc.recent_signatures(args.mint, limit=5)
         print(f"signatures récentes: {len(sigs)}")
         for s in sigs[:3]:

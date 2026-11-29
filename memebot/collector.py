@@ -163,6 +163,16 @@ class Collector:
             bc = bonding.parse_bonding_curve(raw)
         except ValueError:
             return
+        if bc.complete:
+            # coin migré : le mcap calculé depuis la courbe est faussé -> DexScreener pour les alertes
+            db.mark_migrated(self.conn, mint, ts)
+            pair = self.dexscreener.token_prices([mint]).get(mint)
+            mcap_dex = float(pair["marketCap"]) if pair and pair.get("marketCap") is not None else None
+            if mcap_dex is not None:
+                for alert_id in watch.fire_due(self.conn, mint, mcap_dex, ts, self._watch_sender()):
+                    self.journal.append({"type": "watch_alert_fired", "mint": mint,
+                                         "alert_id": alert_id, "mcap_usd": mcap_dex, "ts": ts})
+            return
         mcap_sol, mcap_usd = bonding.market_cap(bc, self.sol_price_usd())
         price_usd = bonding.price_usd_per_token(bc, self.sol_price_usd())
         curve_progress = None
@@ -202,9 +212,6 @@ class Collector:
             for alert_id in watch.fire_due(self.conn, mint, mcap_usd, ts, self._watch_sender()):
                 self.journal.append({"type": "watch_alert_fired", "mint": mint,
                                      "alert_id": alert_id, "mcap_usd": mcap_usd, "ts": ts})
-        if bc.complete:
-            db.mark_migrated(self.conn, mint, ts)
-
     def _watch_sender(self):
         def send(chat_id, text_html, buttons):
             token = self.s.telegram_bot_token
