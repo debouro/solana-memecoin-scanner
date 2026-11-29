@@ -15,8 +15,8 @@ class TestRestart(unittest.TestCase):
 
     def test_spawn_detached_writes_log(self):
         with tempfile.TemporaryDirectory() as tmp:
-            restart.spawn_detached(["/bin/sh", "-c", "echo hello-restart"], tmp, "test.log")
-            time.sleep(1.0)
+            proc = restart.spawn_detached(["/bin/sh", "-c", "echo hello-restart"], tmp, "test.log")
+            proc.wait(timeout=5)
             content = (Path(tmp) / "test.log").read_text()
             self.assertIn("hello-restart", content)
 
@@ -65,17 +65,19 @@ def _git(cwd, *args):
 
 class TestGitPull(unittest.TestCase):
     def _make_repos(self, tmp):
-        src = Path(tmp) / "src"
-        src.mkdir()
-        _git(src, "init")
-        (src / "f.txt").write_text("v1\n")
-        _git(src, "add", ".")
-        _git(src, "commit", "-m", "v1")
+        # origine = dépôt bare (sinon git refuse le push vers une branche checkout)
+        _git(tmp, "init", "--bare", "origin.git")
+        seed = Path(tmp) / "seed"
+        _git(tmp, "clone", "origin.git", "seed")
+        (seed / "f.txt").write_text("v1\n")
+        _git(seed, "add", ".")
+        _git(seed, "commit", "-m", "v1")
+        _git(seed, "push", "origin", "HEAD")
         clone1 = Path(tmp) / "clone1"
         clone2 = Path(tmp) / "clone2"
-        _git(tmp, "clone", "src", "clone1")
-        _git(tmp, "clone", "src", "clone2")
-        return src, clone1, clone2
+        _git(tmp, "clone", "origin.git", "clone1")
+        _git(tmp, "clone", "origin.git", "clone2")
+        return seed, clone1, clone2
 
     def test_pull_fast_forward_ok(self):
         with tempfile.TemporaryDirectory() as tmp:
