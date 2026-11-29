@@ -64,6 +64,21 @@ def pending_restarts(conn, now=None, window_s=300.0) -> dict:
     return out
 
 
+def pip_install(project_dir, timeout_s=300):
+    """pip install -r requirements.txt (met à jour les dépendances après un /maj). Retourne (ok, sortie)."""
+    import sys
+
+    try:
+        r = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-q", "-r", "requirements.txt"],
+            cwd=str(project_dir), capture_output=True, text=True, timeout=timeout_s,
+        )
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+    out = (r.stdout + "\n" + r.stderr).strip()
+    return r.returncode == 0, out
+
+
 def git_pull(project_dir, timeout_s=60):
     """git pull --ff-only. Retourne (ok, sortie combinée)."""
     try:

@@ -177,6 +177,7 @@ def build_application(settings, conn):
             tail = out[-400:] if out else "(aucune sortie)"
             await update.message.reply_text(f"❌ git pull a échoué, rien n'est redémarré :\n<code>{tail}</code>", parse_mode="HTML")
             return
+        pip_ok, pip_out = await asyncio.to_thread(restart_mod.pip_install, restart_mod.PROJECT_DIR)
         env = await asyncio.to_thread(restart_mod.certifi_env)
         now = round(time.time(), 3)
         set_meta(conn, "last_restart_collecteur", now)
@@ -185,8 +186,9 @@ def build_application(settings, conn):
             restart_mod.restart_collect, restart_mod.PROJECT_DIR, settings.stop_file, env=env
         )
         summary = out.splitlines()[-1] if out else ""
+        pip_line = "✅ Dépendances à jour (pip)" if pip_ok else f"⚠️ pip install a échoué : {pip_out[-200:] if pip_out else ''}"
         await update.message.reply_text(
-            f"✅ Code mis à jour : {summary}\n"
+            f"✅ Code mis à jour : {summary}\n{pip_line}\n"
             + ("✅ Collecteur redémarré (collect.log)\n" if collect_ok else "⚠️ Collecteur non relancé (voir collect.log)\n")
             + "🔄 Bot redémarré dans 2 s…"
         )

@@ -192,6 +192,14 @@ class TestCollecteurState(unittest.TestCase):
         self.assertEqual(restart.collecteur_state(self.conn, self.dir, now=self.now, grace_s=120), "down")
 
 
+class TestPipInstall(unittest.TestCase):
+    def test_fails_cleanly_without_requirements_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ok, out = restart.pip_install(tmp, timeout_s=30)
+            self.assertFalse(ok)
+            self.assertTrue(out)
+
+
 class TestCertifiEnv(unittest.TestCase):
     def test_returns_dict_and_sets_ssl_cert_file_when_certifi_available(self):
         env = restart.certifi_env({})
