@@ -60,6 +60,9 @@ Dans Telegram : `/start` puis `/help`, `/panel`, `/status`, `/stats`, `/rules`, 
 
 Si le Mac est éteint, rien ne redémarre tout seul (prévoir une tâche planifiée système, ex. launchd, plus tard).
 
+Les processus relancés par `/restart` ou `/maj` tournent **vraiment détachés** (nouvelle session,
+`stdin=DEVNULL`, logs dans `bot.log`/`collect.log`) : fermer un onglet Terminal ne les tue plus.
+
 ### Arrêt depuis Telegram
 
 - `/stop collecteur` : arrêt propre via le fichier `STOP` (attente de la libération du verrou).

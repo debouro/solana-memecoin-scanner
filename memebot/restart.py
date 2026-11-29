@@ -23,7 +23,7 @@ def spawn_detached(cmd, cwd, log_name, env=None):
     cwd = Path(cwd)
     log = open(cwd / log_name, "ab")
     proc = subprocess.Popen(
-        cmd, cwd=str(cwd), stdout=log, stderr=subprocess.STDOUT,
+        cmd, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
         start_new_session=True, env=env,
     )
     log.close()  # le fils garde son descripteur ; on ferme notre copie
