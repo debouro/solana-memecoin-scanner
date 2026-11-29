@@ -60,6 +60,14 @@ Dans Telegram : `/start` puis `/help`, `/panel`, `/status`, `/stats`, `/rules`, 
 
 Si le Mac est éteint, rien ne redémarre tout seul (prévoir une tâche planifiée système, ex. launchd, plus tard).
 
+### Arrêt depuis Telegram
+
+- `/stop collecteur` : arrêt propre via le fichier `STOP` (attente de la libération du verrou).
+- `/stop bot` : le bot s'éteint après avoir répondu (relançable avec `/restart bot` ou `/maj`).
+
+Après un `/restart` ou un `/maj`, les services tournent **détachés** (plus d'onglet titré « …bot »/« …collect ») :
+vérifier avec `ps aux | grep "memebot.cli" | grep -v grep`, logs dans `bot.log` / `collect.log`.
+
 ### Mise à jour du code depuis Telegram : `/maj`
 
 `/maj` (propriétaire uniquement) fait tout d'un coup :

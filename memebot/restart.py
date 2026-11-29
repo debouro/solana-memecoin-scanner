@@ -100,6 +100,13 @@ def restart_collect(project_dir, stop_file="STOP", lock_file="memebot.lock", env
     return True
 
 
+def stop_collect(project_dir, stop_file="STOP", lock_file="memebot.lock", timeout_s=30.0) -> bool:
+    """Arrêt propre du collecteur via le fichier STOP. True si le verrou a été libéré."""
+    stop_path, lock_path = plan_collect_restart(project_dir, stop_file, lock_file)
+    stop_path.touch()
+    return wait_lock_release(lock_path, timeout_s=timeout_s)
+
+
 def restart_bot_detached(project_dir, delay_s=2, env=None, log_name="bot.log"):
     """Programme le redémarrage du bot dans un processus détaché (le courant devra s'éteindre)."""
     spawn_detached(

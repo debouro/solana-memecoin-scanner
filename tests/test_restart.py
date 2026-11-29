@@ -110,6 +110,27 @@ class TestGitPull(unittest.TestCase):
             self.assertTrue(out)
 
 
+class TestStopCollect(unittest.TestCase):
+    def test_stop_releases_lock(self):
+        import threading
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "memebot.lock"
+            lock.touch()
+
+            def release():
+                time.sleep(0.5)
+                lock.unlink()
+
+            threading.Thread(target=release, daemon=True).start()
+            self.assertTrue(restart.stop_collect(tmp, timeout_s=5.0))
+            self.assertTrue((Path(tmp) / "STOP").exists())
+
+    def test_stop_timeout_when_lock_never_released(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "memebot.lock").touch()
+            self.assertFalse(restart.stop_collect(tmp, timeout_s=0.3))
+
+
 class TestCertifiEnv(unittest.TestCase):
     def test_returns_dict_and_sets_ssl_cert_file_when_certifi_available(self):
         env = restart.certifi_env({})

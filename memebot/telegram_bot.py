@@ -21,6 +21,7 @@ HELP_TEXT = (
     "/rules - règles de sécurité\n"
     "/alertdemo - exemple d'alerte formatée (si déverrouillé)\n"
     "/restart collecteur|bot - redémarre un service (propriétaire uniquement)\n"
+    "/stop collecteur|bot - arrête un service proprement (propriétaire uniquement)\n"
     "/maj - git pull + redémarre collecteur et bot (propriétaire uniquement)"
 )
 
@@ -190,6 +191,27 @@ def build_application(settings, conn):
         await asyncio.sleep(1)
         os._exit(0)
 
+    async def stop_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """/stop collecteur|bot — réservé au propriétaire. Le collecteur s'arrête via STOP ;
+        le bot s'éteint après avoir répondu (relançable avec /restart bot ou /maj)."""
+        if not is_owner(update):
+            return
+        args = context.args or []
+        if not args or args[0] not in ("collecteur", "bot"):
+            await update.message.reply_text("Usage : /stop collecteur  |  /stop bot")
+            return
+        if args[0] == "collecteur":
+            ok = await asyncio.to_thread(restart_mod.stop_collect, restart_mod.PROJECT_DIR, settings.stop_file)
+            await update.message.reply_text(
+                "✅ Collecteur arrêté proprement (fichier STOP)."
+                if ok
+                else "⚠️ Le collecteur ne libère pas son verrou sous 30 s — voir collect.log / ps."
+            )
+        else:
+            await update.message.reply_text("Arrêt du bot… (relançable ensuite avec /restart bot ou /maj)")
+            await asyncio.sleep(1)
+            os._exit(0)
+
     async def _on_startup(app):
         """Confirme les redémarrages récents : le nouveau bot prévient le propriétaire
         qu'il est bien revenu après /restart bot ; pour /restart collecteur, on vérifie
@@ -236,6 +258,7 @@ def build_application(settings, conn):
     app.add_handler(CommandHandler("rules", rules))
     app.add_handler(CommandHandler("alertdemo", alertdemo))
     app.add_handler(CommandHandler("restart", restart_cmd))
+    app.add_handler(CommandHandler("stop", stop_cmd))
     app.add_handler(CommandHandler("maj", maj))
     app.add_handler(CallbackQueryHandler(on_button))
     return app
