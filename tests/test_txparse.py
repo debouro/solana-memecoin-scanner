@@ -77,6 +77,17 @@ class TestParseTradeTx(unittest.TestCase):
                        "data": [base64.b64encode(raw).decode(), "base64"]}])
         self.assertEqual(txparse.parse_trade_tx(tx)[0]["side"], "buy")
 
+    def test_ambiguous_string_decoded_by_discriminator(self):
+        # une chaîne base64 peut parfois être décodée en base58 sans erreur (résultat faux) :
+        # le discriminateur doit choisir le bon décodage
+        import base64
+        raw = txparse.BUY_DISCRIMINATOR + struct.pack("<QQ", 1_000_000, 100_000_000)
+        b64 = base64.b64encode(raw).decode()
+        tx = make_tx([{"programId": txparse.PUMPFUN_PROGRAM_ID, "data": b64}])
+        trades = txparse.parse_trade_tx(tx)
+        self.assertEqual(len(trades), 1)
+        self.assertEqual(trades[0]["side"], "buy")
+
     def test_inner_instructions_counted(self):
         tx = make_tx([], pre=10**9, post=10**9 - 100_000_000)
         tx["meta"]["innerInstructions"] = [

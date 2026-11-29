@@ -34,20 +34,30 @@ def b58encode(b: bytes) -> str:
     return "1" * pad + out
 
 
-def ix_data(ix: dict) -> bytes:
-    """Décode le champ data d'une instruction : base58 (json/base58), base64, ou paire [data, enc]."""
+def ix_data_candidates(ix: dict):
+    """Décodages possibles du champ data d'une instruction (base58, base64, ou paire [data, enc])."""
     d = ix.get("data")
     if isinstance(d, (list, tuple)) and len(d) == 2:
         raw, enc = d
-        if enc == "base64":
-            return base64.b64decode(raw)
-        return b58decode(raw)
-    if isinstance(d, str):
         try:
-            return b58decode(d)
-        except ValueError:
-            return base64.b64decode(d)
-    return b""
+            return [base64.b64decode(raw) if enc == "base64" else b58decode(raw)]
+        except Exception:
+            return []
+    if isinstance(d, str):
+        out = []
+        for dec in (b58decode, lambda s: base64.b64decode(s, validate=True)):
+            try:
+                out.append(dec(d))
+            except Exception:
+                pass
+        return out
+    return []
+
+
+def ix_data(ix: dict) -> bytes:
+    """Premier décodage valide du champ data (base58 prioritaire, sinon base64)."""
+    cands = ix_data_candidates(ix)
+    return cands[0] if cands else b""
 
 
 def parse_trade_tx(tx: dict, program_id: str = PUMPFUN_PROGRAM_ID):
@@ -74,21 +84,22 @@ def parse_trade_tx(tx: dict, program_id: str = PUMPFUN_PROGRAM_ID):
     for ix in ixs:
         if ix.get("programId") != program_id:
             continue
-        data = ix_data(ix)
-        if len(data) < 8:
-            continue
-        disc = data[:8]
-        if disc not in (BUY_DISCRIMINATOR, SELL_DISCRIMINATOR):
-            continue
-        n_pump += 1
-        amount = struct.unpack_from("<Q", data, 8)[0] if len(data) >= 16 else 0
-        second = struct.unpack_from("<Q", data, 16)[0] if len(data) >= 24 else 0
-        if disc == BUY_DISCRIMINATOR:
-            trades.append({"side": "buy", "token_amount": amount / RAW_PER_TOKEN,
-                           "sol_amount": second / LAMPORTS_PER_SOL})
-        else:
-            trades.append({"side": "sell", "token_amount": amount / RAW_PER_TOKEN,
-                           "sol_amount": abs(sol_delta) if sol_delta > 0 else 0.0})
+        for data in ix_data_candidates(ix):
+            if len(data) < 8:
+                continue
+            disc = data[:8]
+            if disc not in (BUY_DISCRIMINATOR, SELL_DISCRIMINATOR):
+                continue
+            n_pump += 1
+            amount = struct.unpack_from("<Q", data, 8)[0] if len(data) >= 16 else 0
+            second = struct.unpack_from("<Q", data, 16)[0] if len(data) >= 24 else 0
+            if disc == BUY_DISCRIMINATOR:
+                trades.append({"side": "buy", "token_amount": amount / RAW_PER_TOKEN,
+                               "sol_amount": second / LAMPORTS_PER_SOL})
+            else:
+                trades.append({"side": "sell", "token_amount": amount / RAW_PER_TOKEN,
+                               "sol_amount": abs(sol_delta) if sol_delta > 0 else 0.0})
+            break  # un seul décodage valide par instruction
     if not trades:
         return []
     bundle = n_pump > 1
