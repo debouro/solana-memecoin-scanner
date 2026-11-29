@@ -1,10 +1,11 @@
-"""Redémarrage des services (collecteur / bot) depuis Telegram — réservé au propriétaire.
+"""Mise à jour + redémarrage des services depuis Telegram — réservé au propriétaire.
 
-Le collecteur s'arrête proprement via le fichier STOP puis est relancé détaché
-(session propre, logs dans collect.log). Le bot se relance via un processus
-détaché qui attend 2 s, puis le processus courant s'éteint.
+/maj : git pull --ff-only, puis redémarrage du collecteur (STOP propre + relance détachée)
+et du bot (processus détaché qui attend 2 s, puis le processus courant s'éteint).
+Les processus détachés reçoivent SSL_CERT_FILE (bundle certifi) automatiquement.
 """
 
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -17,12 +18,13 @@ def plan_collect_restart(project_dir, stop_file="STOP", lock_file="memebot.lock"
     return Path(project_dir) / stop_file, Path(project_dir) / lock_file
 
 
-def spawn_detached(cmd, cwd, log_name):
+def spawn_detached(cmd, cwd, log_name, env=None):
     """Lance une commande détachée (nouvelle session, sortie dans <cwd>/<log_name>)."""
     cwd = Path(cwd)
     log = open(cwd / log_name, "ab")
     return subprocess.Popen(
-        cmd, cwd=str(cwd), stdout=log, stderr=subprocess.STDOUT, start_new_session=True
+        cmd, cwd=str(cwd), stdout=log, stderr=subprocess.STDOUT,
+        start_new_session=True, env=env,
     )
 
 
@@ -58,3 +60,49 @@ def pending_restarts(conn, now=None, window_s=300.0) -> dict:
         if now - ts <= window_s:
             out[target] = raw
     return out
+
+
+def git_pull(project_dir, timeout_s=60):
+    """git pull --ff-only. Retourne (ok, sortie combinée)."""
+    try:
+        r = subprocess.run(
+            ["git", "pull", "--ff-only"],
+            cwd=str(project_dir), capture_output=True, text=True, timeout=timeout_s,
+        )
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+    out = (r.stdout + "\n" + r.stderr).strip()
+    return r.returncode == 0, out
+
+
+def certifi_env(base_env=None):
+    """Environnement pour processus détachés, avec SSL_CERT_FILE pointant sur le bundle certifi."""
+    env = dict(base_env if base_env is not None else os.environ)
+    try:
+        path = subprocess.check_output(
+            ["python3", "-c", "import certifi; print(certifi.where())"],
+            text=True, timeout=15,
+        ).strip()
+        if path:
+            env["SSL_CERT_FILE"] = path
+    except Exception:
+        pass
+    return env
+
+
+def restart_collect(project_dir, stop_file="STOP", lock_file="memebot.lock", env=None, log_name="collect.log") -> bool:
+    """Arrêt propre du collecteur (STOP) puis relance détachée. True si relancé."""
+    stop_path, lock_path = plan_collect_restart(project_dir, stop_file, lock_file)
+    stop_path.touch()
+    if not wait_lock_release(lock_path):
+        return False
+    spawn_detached(["python3", "-m", "memebot.cli", "collect"], project_dir, log_name, env=env)
+    return True
+
+
+def restart_bot_detached(project_dir, delay_s=2, env=None, log_name="bot.log"):
+    """Programme le redémarrage du bot dans un processus détaché (le courant devra s'éteindre)."""
+    spawn_detached(
+        ["/bin/sh", "-c", f"sleep {delay_s} && exec python3 -m memebot.cli bot"],
+        project_dir, log_name, env=env,
+    )

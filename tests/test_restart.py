@@ -1,3 +1,4 @@
+import subprocess
 import tempfile
 import time
 import unittest
@@ -53,6 +54,69 @@ class TestPendingRestarts(unittest.TestCase):
     def test_invalid_value_ignored(self):
         db.set_meta(self.conn, "last_restart_bot", "pas-un-nombre")
         self.assertEqual(restart.pending_restarts(self.conn, now=self.now), {})
+
+
+def _git(cwd, *args):
+    subprocess.run(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
+        cwd=str(cwd), check=True, capture_output=True,
+    )
+
+
+class TestGitPull(unittest.TestCase):
+    def _make_repos(self, tmp):
+        src = Path(tmp) / "src"
+        src.mkdir()
+        _git(src, "init")
+        (src / "f.txt").write_text("v1\n")
+        _git(src, "add", ".")
+        _git(src, "commit", "-m", "v1")
+        clone1 = Path(tmp) / "clone1"
+        clone2 = Path(tmp) / "clone2"
+        _git(tmp, "clone", "src", "clone1")
+        _git(tmp, "clone", "src", "clone2")
+        return src, clone1, clone2
+
+    def test_pull_fast_forward_ok(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, clone1, clone2 = self._make_repos(tmp)
+            (clone2 / "f.txt").write_text("v1\nv2\n")
+            _git(clone2, "add", ".")
+            _git(clone2, "commit", "-m", "v2")
+            _git(clone2, "push")
+            ok, out = restart.git_pull(clone1)
+            self.assertTrue(ok, out)
+            self.assertIn("v2", (clone1 / "f.txt").read_text())
+
+    def test_pull_fails_when_not_fast_forward(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, clone1, clone2 = self._make_repos(tmp)
+            (clone1 / "f.txt").write_text("local\n")
+            _git(clone1, "add", ".")
+            _git(clone1, "commit", "-m", "local")
+            (clone2 / "f.txt").write_text("v1\nv2\n")
+            _git(clone2, "add", ".")
+            _git(clone2, "commit", "-m", "v2")
+            _git(clone2, "push")
+            ok, out = restart.git_pull(clone1)
+            self.assertFalse(ok)
+
+    def test_pull_fails_outside_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ok, out = restart.git_pull(tmp)
+            self.assertFalse(ok)
+            self.assertTrue(out)
+
+
+class TestCertifiEnv(unittest.TestCase):
+    def test_returns_dict_and_sets_ssl_cert_file_when_certifi_available(self):
+        env = restart.certifi_env({})
+        self.assertIsInstance(env, dict)
+        try:
+            import certifi  # noqa: F401
+            self.assertIn("SSL_CERT_FILE", env)
+        except ImportError:
+            pass  # certifi absent : on ne plante pas
 
 
 if __name__ == "__main__":

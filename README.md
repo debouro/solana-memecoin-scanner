@@ -60,6 +60,17 @@ Dans Telegram : `/start` puis `/help`, `/panel`, `/status`, `/stats`, `/rules`, 
 
 Si le Mac est éteint, rien ne redémarre tout seul (prévoir une tâche planifiée système, ex. launchd, plus tard).
 
+### Mise à jour du code depuis Telegram : `/maj`
+
+`/maj` (propriétaire uniquement) fait tout d'un coup :
+1. `git pull --ff-only` — récupère les dernières modifications (si ça échoue, rien n'est redémarré et l'erreur est renvoyée) ;
+2. redémarre le **collecteur** (arrêt propre via `STOP`, relance détachée, logs `collect.log`) ;
+3. redémarre le **bot** (relance détachée, logs `bot.log`, ~2 s d'indisponibilité).
+
+`SSL_CERT_FILE` (bundle certifi) est injecté automatiquement dans les nouveaux processus :
+plus besoin de l'exporter à la main. Le `.env` local n'est pas touché par `git pull` (ignoré par Git).
+Après un `/maj`, le bot confirme le redémarrage (« ✅ Bot redémarré avec succès… »).
+
 ### Alertes (format Telegram)
 
 Quand un coin franchit le seuil de décision (12k $), une alerte formatée est envoyée au propriétaire :

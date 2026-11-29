@@ -20,7 +20,8 @@ HELP_TEXT = (
     "/stats - statistiques et dernier verdict\n"
     "/rules - règles de sécurité\n"
     "/alertdemo - exemple d'alerte formatée (si déverrouillé)\n"
-    "/restart collecteur|bot - redémarre un service (propriétaire uniquement)"
+    "/restart collecteur|bot - redémarre un service (propriétaire uniquement)\n"
+    "/maj - git pull + redémarre collecteur et bot (propriétaire uniquement)"
 )
 
 RULES_TEXT = (
@@ -140,17 +141,11 @@ def build_application(settings, conn):
             await update.message.reply_text("Usage : /restart collecteur  |  /restart bot")
             return
         target = args[0]
+        env = await asyncio.to_thread(restart_mod.certifi_env)
         if target == "collecteur":
-            stop_path, lock_path = restart_mod.plan_collect_restart(
-                restart_mod.PROJECT_DIR, settings.stop_file
+            released = await asyncio.to_thread(
+                restart_mod.restart_collect, restart_mod.PROJECT_DIR, settings.stop_file, env=env
             )
-            stop_path.touch()
-            released = restart_mod.wait_lock_release(lock_path)
-            if released:
-                restart_mod.spawn_detached(
-                    ["python3", "-m", "memebot.cli", "collect"],
-                    restart_mod.PROJECT_DIR, "collect.log",
-                )
             set_meta(conn, "last_restart_collecteur", round(time.time(), 3))
             await update.message.reply_text(
                 "Collecteur redémarré ✅ (logs : collect.log)"
@@ -160,12 +155,40 @@ def build_application(settings, conn):
         else:
             set_meta(conn, "last_restart_bot", round(time.time(), 3))
             await update.message.reply_text("Redémarrage du bot dans 2 s…")
-            restart_mod.spawn_detached(
-                ["/bin/sh", "-c", "sleep 2 && exec python3 -m memebot.cli bot"],
-                restart_mod.PROJECT_DIR, "bot.log",
-            )
+            restart_mod.restart_bot_detached(restart_mod.PROJECT_DIR, env=env)
             await asyncio.sleep(1)
             os._exit(0)
+
+    async def maj(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """/maj — met à jour le code (git pull --ff-only) puis redémarre collecteur + bot.
+
+        Les processus détachés reçoivent SSL_CERT_FILE automatiquement : plus besoin
+        de l'exporter à la main. Si git pull échoue, rien n'est redémarré.
+        """
+        if not is_owner(update):
+            return
+        await update.message.reply_text("⏳ /maj : git pull --ff-only en cours…")
+        ok, out = await asyncio.to_thread(restart_mod.git_pull, restart_mod.PROJECT_DIR)
+        if not ok:
+            tail = out[-400:] if out else "(aucune sortie)"
+            await update.message.reply_text(f"❌ git pull a échoué, rien n'est redémarré :\n<code>{tail}</code>", parse_mode="HTML")
+            return
+        env = await asyncio.to_thread(restart_mod.certifi_env)
+        now = round(time.time(), 3)
+        set_meta(conn, "last_restart_collecteur", now)
+        set_meta(conn, "last_restart_bot", now)
+        collect_ok = await asyncio.to_thread(
+            restart_mod.restart_collect, restart_mod.PROJECT_DIR, settings.stop_file, env=env
+        )
+        summary = out.splitlines()[-1] if out else ""
+        await update.message.reply_text(
+            f"✅ Code mis à jour : {summary}\n"
+            + ("✅ Collecteur redémarré (collect.log)\n" if collect_ok else "⚠️ Collecteur non relancé (voir collect.log)\n")
+            + "🔄 Bot redémarré dans 2 s…"
+        )
+        restart_mod.restart_bot_detached(restart_mod.PROJECT_DIR, env=env)
+        await asyncio.sleep(1)
+        os._exit(0)
 
     async def _on_startup(app):
         """Confirme les redémarrages récents : le nouveau bot prévient le propriétaire
@@ -184,7 +207,7 @@ def build_application(settings, conn):
             if target == "bot" and owner:
                 await app.bot.send_message(
                     int(owner),
-                    f"✅ Bot redémarré avec succès (demande /restart bot à {when_str}).",
+                    f"✅ Bot redémarré avec succès (redémarrage demandé à {when_str}).",
                 )
             set_meta(conn, f"last_restart_{target}_ack", raw)
             if target == "collecteur":
@@ -213,5 +236,6 @@ def build_application(settings, conn):
     app.add_handler(CommandHandler("rules", rules))
     app.add_handler(CommandHandler("alertdemo", alertdemo))
     app.add_handler(CommandHandler("restart", restart_cmd))
+    app.add_handler(CommandHandler("maj", maj))
     app.add_handler(CallbackQueryHandler(on_button))
     return app
