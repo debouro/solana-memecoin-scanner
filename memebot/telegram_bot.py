@@ -233,7 +233,7 @@ def build_application(settings, conn):
                 )
             set_meta(conn, f"last_restart_{target}_ack", raw)
             if target == "collecteur":
-                async def check_collect(context, _raw=raw):
+                async def confirm_collect(bot, _raw=raw):
                     lock = restart_mod.PROJECT_DIR / "memebot.lock"
                     owner_now = get_meta(conn, "owner_chat_id")
                     if owner_now:
@@ -243,10 +243,17 @@ def build_application(settings, conn):
                             if lock.exists()
                             else "⚠️ /restart collecteur : aucun verrou collecteur détecté — consulter collect.log."
                         )
-                        await context.bot.send_message(int(owner_now), msg)
+                        await bot.send_message(int(owner_now), msg)
                     set_meta(conn, "last_restart_collecteur_ack", _raw)
 
-                app.job_queue.run_once(check_collect, when=15)
+                if app.job_queue is not None:
+                    async def job(context, _raw=raw):
+                        await confirm_collect(context.bot, _raw)
+
+                    app.job_queue.run_once(job, when=15)
+                else:
+                    # python-telegram-bot sans l'extra [job-queue] : confirmation immédiate
+                    await confirm_collect(app.bot, raw)
 
     app.post_init = _on_startup
 
