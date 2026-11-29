@@ -211,9 +211,10 @@ def build_application(settings, conn):
         set_meta(conn, f"pending_watch_alert:{chat_id}", mint)
         coin = conn.execute("SELECT name, symbol FROM coins WHERE mint=?", (mint,)).fetchone()
         label = f"{coin[0]} ({coin[1]})" if coin else mint
+        note = "" if coin else "\n(Coin pas encore suivi par le collecteur : il sera surveillé automatiquement.)"
         await update.message.reply_text(
             f"À quel seuil de marketcap (en $) veux-tu être notifié pour {label} ?\n"
-            "Réponds par un nombre, ex : 25000 ou 25k. (/alerte pour annuler)"
+            "Réponds par un nombre, ex : 25000 ou 25k. (/alerte pour annuler)" + note
         )
 
     async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):

@@ -78,6 +78,10 @@ vérifier avec `ps aux | grep "memebot.cli" | grep -v grep`, logs dans `bot.log`
 Chaque alerte ne se déclenche qu'une fois ; plusieurs seuils par coin sont possibles.
 `/alertes` liste tes alertes actives. Ce sont des notifications PAPER (aucun ordre, pas un conseil financier).
 
+**N'importe quel mint Solana fonctionne** (pas besoin que le collecteur le connaisse) : le collecteur
+surveille automatiquement les mints ayant une alerte active — via la bonding curve pour un coin
+pump.fun en cours, via DexScreener (marketCap) pour un coin déjà migré.
+
 ### Mise à jour du code depuis Telegram : `/maj`
 
 `/maj` (propriétaire uniquement) fait tout d'un coup :

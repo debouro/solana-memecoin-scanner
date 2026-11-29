@@ -124,9 +124,21 @@ class Collector:
         db.mark_migrated(self.conn, mint, event.get("timestamp") or time.time())
         self.journal.append({"type": "migration", "mint": mint, "event": event})
 
-    def poll_coin(self, mint: str, ts: float) -> None:
+    def poll_coin(self, mint: str, ts: float, dex_fallback: bool = False) -> None:
         raw = self.rpc.get_bonding_curve(mint)
         if raw is None:
+            # compte bonding curve absent (coin migré ou hors pump.fun) : repli DexScreener
+            if not dex_fallback:
+                return
+            pair = self.dexscreener.token_prices([mint]).get(mint)
+            if not pair:
+                return
+            mcap_usd = pair.get("marketCap")
+            mcap_usd = float(mcap_usd) if mcap_usd is not None else None
+            if mcap_usd is not None:
+                for alert_id in watch.fire_due(self.conn, mint, mcap_usd, ts, self._watch_sender()):
+                    self.journal.append({"type": "watch_alert_fired", "mint": mint,
+                                         "alert_id": alert_id, "mcap_usd": mcap_usd, "ts": ts})
             return
         try:
             bc = bonding.parse_bonding_curve(raw)
@@ -266,10 +278,22 @@ class Collector:
             for (mint,) in self.conn.execute("SELECT mint FROM coins WHERE status='active'").fetchall():
                 db.add_gap(self.conn, mint=mint, start_ts=gap[0], end_ts=gap[1], kind="poll_gap")
             self.journal.append({"type": "gap", "start": gap[0], "end": gap[1], "ts": ts})
-        for (mint,) in self.conn.execute("SELECT mint FROM coins WHERE status='active'").fetchall():
+        tracked = {r[0] for r in self.conn.execute("SELECT mint FROM coins WHERE status='active'").fetchall()}
+        watch_only = [
+            r[0] for r in self.conn.execute(
+                "SELECT DISTINCT mint FROM watch_alerts WHERE active=1 AND fired_at IS NULL"
+            ).fetchall()
+            if r[0] not in tracked
+        ]
+        for mint in tracked:
             try:
                 self.poll_coin(mint, ts)
             except Exception as exc:  # un coin en erreur ne bloque pas les autres
+                self.journal.append({"type": "poll_error", "mint": mint, "error": str(exc), "ts": ts})
+        for mint in watch_only:  # mints suivis uniquement via /alerte (peuvent être hors pump.fun)
+            try:
+                self.poll_coin(mint, ts, dex_fallback=True)
+            except Exception as exc:
                 self.journal.append({"type": "poll_error", "mint": mint, "error": str(exc), "ts": ts})
         try:
             self.poll_post_migration(ts)

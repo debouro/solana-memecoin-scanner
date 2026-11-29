@@ -67,6 +67,14 @@ class TestFireDue(unittest.TestCase):
         db.add_watch_alert(self.conn, 42, "MintABC", 20000.0, 1000.0)
         self.assertEqual(watch.fire_due(self.conn, "MintABC", None, 2000.0, lambda *a: None), [])
 
+    def test_works_for_mint_not_tracked_by_collector(self):
+        # /alerte accepte n'importe quel mint : pas besoin de ligne dans coins
+        db.add_watch_alert(self.conn, 42, "UnknownMint999", 100.0, 1000.0)
+        sent = []
+        fired = watch.fire_due(self.conn, "UnknownMint999", 150.0, 2000.0, lambda *a: sent.append(a))
+        self.assertEqual(len(fired), 1)
+        self.assertIn("UnknownMint999", sent[0][1])
+
     def test_multiple_thresholds_same_coin(self):
         db.add_watch_alert(self.conn, 42, "MintABC", 15000.0, 1000.0)
         db.add_watch_alert(self.conn, 42, "MintABC", 30000.0, 1000.0)
