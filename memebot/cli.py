@@ -31,6 +31,16 @@ def main(argv=None) -> None:
         print(f"Base initialisée : {settings.database_path}")
     elif args.cmd == "collect":
         import asyncio
+        import signal
+        from pathlib import Path
+
+        def _on_sigterm(signum, frame):
+            # arrêt propre sur SIGTERM (ex: pkill) : on pose STOP et on quitte,
+            # le finally libère le verrou d'instance
+            Path(settings.stop_file).touch()
+            raise SystemExit(0)
+
+        signal.signal(signal.SIGTERM, _on_sigterm)
 
         from . import db
         from .collector import Collector, InstanceLock

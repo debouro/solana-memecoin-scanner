@@ -115,11 +115,31 @@ def restart_collect(project_dir, stop_file="STOP", lock_file="memebot.lock", env
     le verrait au démarrage et s'arrêterait aussitôt.
     """
     stop_path, lock_path = plan_collect_restart(project_dir, stop_file, lock_file)
+    if lock_path.exists() and not lock_pid_alive(lock_path):
+        lock_path.unlink(missing_ok=True)  # verrou périmé (processus tué ex: pkill) : on le nettoie
     stop_path.touch()
     if not wait_lock_release(lock_path, timeout_s=timeout_s):
-        return False
+        if lock_path.exists() and not lock_pid_alive(lock_path):
+            lock_path.unlink(missing_ok=True)
+        else:
+            return False
     stop_path.unlink(missing_ok=True)
     spawn_detached(cmd or ["python3", "-m", "memebot.cli", "collect"], project_dir, log_name, env=env)
+    return True
+
+
+def lock_pid_alive(lock_path) -> bool:
+    """True si le PID écrit dans le fichier verrou correspond à un processus vivant."""
+    try:
+        pid = int(Path(lock_path).read_text().strip())
+    except (OSError, ValueError):
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
     return True
 
 

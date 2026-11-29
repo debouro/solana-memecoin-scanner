@@ -18,6 +18,23 @@ class InstanceLock:
         self.path = Path(path)
 
     def acquire(self) -> bool:
+        if self.path.exists():
+            try:
+                pid = int(self.path.read_text().strip())
+            except ValueError:
+                pid = None
+            alive = False
+            if pid is not None:
+                try:
+                    os.kill(pid, 0)
+                    alive = True
+                except ProcessLookupError:
+                    alive = False
+                except PermissionError:
+                    alive = True
+            if alive:
+                return False
+            self.path.unlink(missing_ok=True)  # verrou périmé (processus mort) : on le remplace
         try:
             fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             os.write(fd, str(os.getpid()).encode())

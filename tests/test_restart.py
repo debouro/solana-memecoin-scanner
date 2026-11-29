@@ -1,3 +1,4 @@
+import os
 import subprocess
 import tempfile
 import time
@@ -190,6 +191,43 @@ class TestCollecteurState(unittest.TestCase):
     def test_down_when_meta_older_than_grace(self):
         db.set_meta(self.conn, "last_stop_collecteur", self.now - 500)
         self.assertEqual(restart.collecteur_state(self.conn, self.dir, now=self.now, grace_s=120), "down")
+
+
+class TestStaleLock(unittest.TestCase):
+    def _dead_pid(self):
+        proc = subprocess.Popen(["/bin/sh", "-c", "exit 0"])
+        proc.wait()
+        return proc.pid
+
+    def test_lock_pid_alive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "memebot.lock"
+            lock.write_text(str(os.getpid()))
+            self.assertTrue(restart.lock_pid_alive(lock))
+            lock.write_text(str(self._dead_pid()))
+            self.assertFalse(restart.lock_pid_alive(lock))
+            lock.write_text("pas-un-pid")
+            self.assertFalse(restart.lock_pid_alive(lock))
+
+    def test_instance_lock_ignores_stale_lock(self):
+        from memebot.collector import InstanceLock
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = InstanceLock(str(Path(tmp) / "memebot.lock"))
+            Path(lock.path).write_text(str(self._dead_pid()))
+            self.assertTrue(lock.acquire())  # verrou périmé -> remplacé
+            self.assertEqual(Path(lock.path).read_text(), str(os.getpid()))
+            lock2 = InstanceLock(str(lock.path))
+            self.assertFalse(lock2.acquire())  # verrou vivant (nous) -> refusé
+            lock.release()
+
+    def test_restart_collect_cleans_stale_lock(self):
+        import threading
+        with tempfile.TemporaryDirectory() as tmp:
+            lock = Path(tmp) / "memebot.lock"
+            lock.write_text(str(self._dead_pid()))  # verrou périmé, aucun processus vivant
+            ok = restart.restart_collect(tmp, cmd=["/bin/sh", "-c", "echo ok"], log_name="c.log", timeout_s=2.0)
+            self.assertTrue(ok)
+            self.assertFalse((Path(tmp) / "STOP").exists())
 
 
 class TestPipInstall(unittest.TestCase):
