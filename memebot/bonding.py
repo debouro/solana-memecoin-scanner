@@ -37,6 +37,25 @@ def curve_type(token_total_supply: int) -> str:
     return "unknown"
 
 
+def curve_consistent(bc: BondingCurve) -> bool:
+    """Faux si les champs parsés sont physiquement impossibles (mauvais layout de compte).
+
+    Une courbe à produit constant vérifie toujours : réserves virtuelles >= réelles,
+    et mcap_sol = vsr/vtr * supply <= ~3.7x vsr (car supply/vtr croît de 0.93 à ~3.7).
+    Au-delà, le parse est faux : on ne devine jamais une valeur.
+    """
+    if bc.virtual_token_reserves <= 0 or bc.virtual_sol_reserves <= 0:
+        return False
+    if bc.virtual_token_reserves < bc.real_token_reserves:
+        return False
+    if bc.virtual_sol_reserves < bc.real_sol_reserves:
+        return False
+    if curve_type(bc.token_total_supply) == "unknown":
+        return False
+    mcap_sol = bc.virtual_sol_reserves / bc.virtual_token_reserves * bc.token_total_supply / LAMPORTS_PER_SOL
+    return mcap_sol <= 4.0 * bc.virtual_sol_reserves / LAMPORTS_PER_SOL
+
+
 def price_lamports_per_raw_token(bc: BondingCurve):
     """Prix d'un token brut en lamports (réserves virtuelles, produit constant)."""
     if bc.virtual_token_reserves <= 0:
@@ -45,15 +64,17 @@ def price_lamports_per_raw_token(bc: BondingCurve):
 
 
 def price_usd_per_token(bc: BondingCurve, sol_price_usd):
+    if not curve_consistent(bc) or sol_price_usd is None:
+        return None
     price_lamports = price_lamports_per_raw_token(bc)
-    if price_lamports is None or sol_price_usd is None:
+    if price_lamports is None:
         return None
     return price_lamports * RAW_PER_WHOLE_TOKEN / LAMPORTS_PER_SOL * sol_price_usd
 
 
 def market_cap(bc: BondingCurve, sol_price_usd):
-    """Retourne (mcap_sol, mcap_usd). (None, None) si le type de courbe est inconnu : jamais deviné."""
-    if curve_type(bc.token_total_supply) == "unknown":
+    """Retourne (mcap_sol, mcap_usd). (None, None) si la courbe est illisible : jamais deviné."""
+    if not curve_consistent(bc):
         return None, None
     price_lamports = price_lamports_per_raw_token(bc)
     if price_lamports is None:

@@ -63,6 +63,41 @@ class TestBonding(unittest.TestCase):
         expected = (self.vsr / self.vtr) * 1e6 / 1e9 * 100.0
         self.assertAlmostEqual(p, expected, places=12)
 
+    def test_launch_curve_is_consistent(self):
+        self.assertTrue(bonding.curve_consistent(self.bc))
+
+    def test_late_curve_stays_consistent(self):
+        # fin de courbe standard : supply/vtr ~ 3.7 donc mcap_sol ~ 3.7x vsr, toujours sous 4x
+        bc = bonding.parse_bonding_curve(
+            make_account(273_000_000_000_000, 115_000_000_000,
+                         200_000_000_000_000, 85_000_000_000, bonding.STANDARD_SUPPLY_RAW)
+        )
+        self.assertTrue(bonding.curve_consistent(bc))
+        self.assertIsNotNone(bonding.market_cap(bc, 100.0)[0])
+
+    def test_inconsistent_when_virtual_below_real(self):
+        bc = bonding.parse_bonding_curve(
+            make_account(self.vtr, self.vsr, self.vtr + 1, 0, bonding.STANDARD_SUPPLY_RAW)
+        )
+        self.assertFalse(bonding.curve_consistent(bc))
+        self.assertEqual(bonding.market_cap(bc, 100.0), (None, None))
+        self.assertIsNone(bonding.price_usd_per_token(bc, 100.0))
+
+    def test_inconsistent_when_mcap_exceeds_virtual_sol(self):
+        # vtr absurde -> mcap_sol >> vsr (cas observé : alerte à 10455.1K $ pour un vrai max ~3.26K)
+        bc = bonding.parse_bonding_curve(
+            make_account(3_300_000_000_000, self.vsr, 0, 0, bonding.STANDARD_SUPPLY_RAW)
+        )
+        self.assertFalse(bonding.curve_consistent(bc))
+        self.assertEqual(bonding.market_cap(bc, 100.0), (None, None))
+        self.assertIsNone(bonding.price_usd_per_token(bc, 100.0))
+
+    def test_inconsistent_when_virtual_sol_zero(self):
+        bc = bonding.parse_bonding_curve(
+            make_account(self.vtr, 0, 0, 0, bonding.STANDARD_SUPPLY_RAW)
+        )
+        self.assertFalse(bonding.curve_consistent(bc))
+
 
 if __name__ == "__main__":
     unittest.main()

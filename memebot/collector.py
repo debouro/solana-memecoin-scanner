@@ -176,9 +176,17 @@ class Collector:
         mcap_sol, mcap_usd = bonding.market_cap(bc, self.sol_price_usd())
         price_usd = bonding.price_usd_per_token(bc, self.sol_price_usd())
         curve_progress = None
-        denom = bc.virtual_token_reserves + bc.real_token_reserves
-        if denom > 0:
-            curve_progress = bc.real_token_reserves / denom
+        if bonding.curve_consistent(bc):
+            denom = bc.virtual_token_reserves + bc.real_token_reserves
+            if denom > 0:
+                curve_progress = bc.real_token_reserves / denom
+        if mcap_usd is None:
+            # courbe illisible (layout inconnu) ou prix SOL indisponible : repli DexScreener
+            pair = self.dexscreener.token_prices([mint]).get(mint)
+            if pair and pair.get("marketCap") is not None:
+                mcap_usd = float(pair["marketCap"])
+                self.journal.append({"type": "curve_mcap_fallback_dex", "mint": mint,
+                                     "mcap_usd": mcap_usd, "ts": ts})
         triggers = self._tracker(mint).update(ts, mcap_usd)
         creator_row = self.conn.execute("SELECT creator FROM coins WHERE mint=?", (mint,)).fetchone()
         creator = creator_row[0] if creator_row else None

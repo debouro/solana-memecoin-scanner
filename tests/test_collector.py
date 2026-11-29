@@ -1,6 +1,14 @@
+import sqlite3
+import struct
 import unittest
+from types import SimpleNamespace
 
-from memebot.collector import next_backoff, route_event
+from memebot import bonding, db
+from memebot.collector import Collector, next_backoff, route_event
+
+
+def make_account(vtr, vsr, rtr, rsr, supply, complete=0):
+    return struct.pack("<8s5QB", b"\x00" * 8, vtr, vsr, rtr, rsr, supply, complete)
 
 
 class TestBackoff(unittest.TestCase):
@@ -37,6 +45,91 @@ class TestRouteEvent(unittest.TestCase):
     def test_unknown_event(self):
         self.assertIsNone(route_event({}))
         self.assertIsNone(route_event({"hello": "world"}))
+
+
+class FakeDex:
+    def __init__(self, mcaps):
+        self.mcaps = mcaps
+        self.calls = 0
+
+    def token_prices(self, mints):
+        self.calls += 1
+        return {m: {"marketCap": self.mcaps.get(m)} for m in mints}
+
+
+class FakeGecko:
+    def sol_price_usd(self):
+        return 100.0
+
+
+class FakeJournal:
+    def __init__(self):
+        self.events = []
+
+    def append(self, e):
+        self.events.append(e)
+
+
+def make_collector(dex):
+    conn = sqlite3.connect(":memory:")
+    db.init_db(conn)
+    journal = FakeJournal()
+    s = SimpleNamespace(
+        paper_only=True,
+        gap_threshold_s=60.0,
+        mcap_thresholds_usd=(12000.0, 15000.0, 20000.0),
+        snapshot_offsets_s=(30.0,),
+        stop_file="/tmp/memebot-test-stop-inexistant",
+        telegram_bot_token="",
+        request_timeout_s=5.0,
+        allow_unvalidated_alerts=False,
+    )
+    return Collector(s, conn, journal, None, None, dex, FakeGecko()), conn, journal
+
+
+class TestProcessCoinCurveFallback(unittest.TestCase):
+    def test_inconsistent_curve_falls_back_to_dexscreener_for_watch_alerts(self):
+        mint = "mint1"
+        dex = FakeDex({mint: 11000.0})
+        col, conn, journal = make_collector(dex)
+        db.insert_coin(conn, mint, "Pork Pork", "PORK", "creator1", 1000.0)
+        alert_id = db.add_watch_alert(conn, 42, mint, 10000.0, 1000.0, direction="up")
+        # vtr absurde -> mcap courbe illisible (mcap_sol >> vsr)
+        raw = make_account(3_300_000_000_000, 30_000_000_000, 0, 0, bonding.STANDARD_SUPPLY_RAW)
+        col.process_coin(mint, 2000.0, raw)
+        fallback = [e for e in journal.events if e.get("type") == "curve_mcap_fallback_dex"]
+        self.assertEqual(len(fallback), 1)
+        self.assertEqual(fallback[0]["mcap_usd"], 11000.0)
+        fired = [e for e in journal.events if e.get("type") == "watch_alert_fired"]
+        self.assertEqual([e["alert_id"] for e in fired], [alert_id])
+        self.assertEqual(fired[0]["mcap_usd"], 11000.0)
+        self.assertEqual(db.due_watch_alerts(conn, mint), [])
+
+    def test_inconsistent_curve_dex_mcap_drives_tracker_snapshot(self):
+        mint = "mint2"
+        dex = FakeDex({mint: 13000.0})
+        col, conn, journal = make_collector(dex)
+        db.insert_coin(conn, mint, "Coin", "CN", "creator2", 1000.0)
+        raw = make_account(3_300_000_000_000, 30_000_000_000, 0, 0, bonding.STANDARD_SUPPLY_RAW)
+        col.process_coin(mint, 2000.0, raw)
+        row = conn.execute(
+            "SELECT trigger, mcap_usd FROM snapshots WHERE mint=?", (mint,)
+        ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(row[0], "mcap_12000")
+        self.assertEqual(row[1], 13000.0)
+
+    def test_consistent_curve_does_not_call_dexscreener(self):
+        mint = "mint3"
+        dex = FakeDex({mint: 999999.0})
+        col, conn, journal = make_collector(dex)
+        db.insert_coin(conn, mint, "Ok", "OK", "creator3", 1000.0)
+        raw = make_account(1_073_000_000_000_000, 30_000_000_000, 0, 0, bonding.STANDARD_SUPPLY_RAW)
+        col.process_coin(mint, 2000.0, raw)
+        self.assertEqual(dex.calls, 0)
+        self.assertEqual([e for e in journal.events if e.get("type") == "curve_mcap_fallback_dex"], [])
+        row = conn.execute("SELECT mcap_usd FROM snapshots WHERE mint=?", (mint,)).fetchone()
+        self.assertIsNone(row)  # mcap ~ 2796 $ < 12000 : aucun seuil franchi
 
 
 if __name__ == "__main__":
