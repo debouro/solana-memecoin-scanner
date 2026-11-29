@@ -249,7 +249,7 @@ def build_application(settings, conn):
         from .sources.dexscreener import DexScreenerSource
         from .sources.solana_rpc import SolanaRpcSource
 
-        rpc = SolanaRpcSource(settings.solana_rpc_url, settings.pumpfun_program_id, settings.request_timeout_s)
+        rpc = SolanaRpcSource(settings.solana_rpc_urls, settings.pumpfun_program_id, settings.request_timeout_s)
         dexscreener = DexScreenerSource(settings.dexscreener_base_url, settings.request_timeout_s, settings.dexscreener_max_addresses)
         coingecko = CoinGeckoSource(settings.coingecko_base_url, settings.request_timeout_s)
         mcap_now = await asyncio.to_thread(current_market_cap_usd, mint, rpc, dexscreener, coingecko)

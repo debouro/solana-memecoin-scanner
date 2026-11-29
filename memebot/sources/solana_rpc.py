@@ -1,17 +1,21 @@
-"""RPC Solana public : état de la bonding curve et signatures récentes (lecture seule)."""
+"""RPC Solana public : état de la bonding curve et signatures récentes (lecture seule).
+
+Les appels passent par RpcClient : round-robin multi-endpoints + retry/backoff sur 429.
+"""
 
 import base64
 
 import requests
 from solders.pubkey import Pubkey
 
+from ..rpcclient import RpcClient
+
 
 class SolanaRpcSource:
-    def __init__(self, rpc_url: str, program_id: str, timeout_s: float = 15.0, session=None):
-        self.rpc_url = rpc_url
+    def __init__(self, rpc_urls, program_id: str, timeout_s: float = 15.0, session=None):
+        self.client = RpcClient(rpc_urls, session or requests.Session(), timeout=timeout_s)
         self.program_id = program_id
         self.timeout = timeout_s
-        self.session = session or requests.Session()
 
     def bonding_curve_address(self, mint: str) -> str:
         program = Pubkey.from_string(self.program_id)
@@ -20,16 +24,7 @@ class SolanaRpcSource:
         return str(addr)
 
     def _post(self, method: str, params: list):
-        r = self.session.post(
-            self.rpc_url,
-            json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
-            timeout=self.timeout,
-        )
-        r.raise_for_status()
-        data = r.json()
-        if "error" in data:
-            raise RuntimeError(f"{method}: {data['error'].get('message')}")
-        return data["result"]
+        return self.client.post(method, params)
 
     def get_bonding_curve(self, mint: str):
         """Données brutes (bytes) du compte bonding curve, ou None si le compte n'existe pas."""

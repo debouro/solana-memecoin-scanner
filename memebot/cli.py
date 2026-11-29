@@ -62,7 +62,7 @@ def main(argv=None) -> None:
                 conn,
                 Journal(settings.journal_dir),
                 PumpPortalSource(settings.pumpportal_ws_url),
-                SolanaRpcSource(settings.solana_rpc_url, settings.pumpfun_program_id, settings.request_timeout_s),
+                SolanaRpcSource(settings.solana_rpc_urls, settings.pumpfun_program_id, settings.request_timeout_s),
                 DexScreenerSource(settings.dexscreener_base_url, settings.request_timeout_s, settings.dexscreener_max_addresses),
                 CoinGeckoSource(settings.coingecko_base_url, settings.request_timeout_s),
             )
@@ -87,7 +87,7 @@ def main(argv=None) -> None:
         from . import txparse
         from .sources.solana_rpc import SolanaRpcSource
 
-        rpc = SolanaRpcSource(settings.solana_rpc_url, settings.pumpfun_program_id, settings.request_timeout_s)
+        rpc = SolanaRpcSource(settings.solana_rpc_urls, settings.pumpfun_program_id, settings.request_timeout_s)
         addr = rpc.bonding_curve_address(args.mint)
         print(f"bonding curve: {addr}")
         raw = rpc.get_bonding_curve(args.mint)

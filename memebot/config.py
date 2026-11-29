@@ -69,6 +69,14 @@ class Settings:
     allow_unvalidated_alerts: bool = _env_bool("ALLOW_UNVALIDATED_ALERTS", False)
 
     solana_rpc_url: str = _env_str("SOLANA_RPC_URL", "https://api.mainnet-beta.solana.com")
+    solana_rpc_urls: tuple = tuple(
+        u.strip()
+        for u in _env_str(
+            "SOLANA_RPC_URLS",
+            "https://api.mainnet-beta.solana.com,https://solana-rpc.publicnode.com",
+        ).split(",")
+        if u.strip()
+    )
     pumpportal_ws_url: str = _env_str("PUMPPORTAL_WS_URL", "wss://pumpportal.fun/api/data")
     dexscreener_base_url: str = _env_str("DEXSCREENER_BASE_URL", "https://api.dexscreener.com")
     coingecko_base_url: str = _env_str("COINGECKO_BASE_URL", "https://api.coingecko.com/api/v3")

@@ -324,12 +324,12 @@ class Collector:
         except Exception as exc:
             self.journal.append({"type": "post_migration_error", "error": str(exc), "ts": ts})
         self._cycle += 1
-        if self._cycle % 12 == 0:  # trades toutes les ~12 cycles (le RPC public est limité en débit)
+        if self._cycle % 24 == 0:  # trades toutes les ~24 cycles (le RPC public est limité en débit)
             self._poll_trades(ts)
 
     TRADE_COINS_PER_CYCLE = 25
-    TRADE_SIG_LIMIT = 10
-    TRADE_TX_PER_COIN = 3
+    TRADE_SIG_LIMIT = 5
+    TRADE_TX_PER_COIN = 2
 
     def _poll_trades(self, ts: float) -> None:
         """Lecture des trades on-chain (round-robin sur les coins actifs, signatures récentes)."""

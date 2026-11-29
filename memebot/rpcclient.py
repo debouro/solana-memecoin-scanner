@@ -1,0 +1,55 @@
+"""Client JSON-RPC Solana : round-robin sur plusieurs endpoints publics, retry+backoff sur 429/5xx,
+pacing minimal entre appels. stdlib + session injectable (testable sans réseau)."""
+
+import time
+
+
+class RpcError(RuntimeError):
+    pass
+
+
+class RpcClient:
+    def __init__(self, urls, session, timeout=15.0, max_retries=3, min_interval=0.1):
+        self.urls = [urls] if isinstance(urls, str) else list(urls)
+        self.session = session
+        self.timeout = timeout
+        self.max_retries = max_retries
+        self.min_interval = min_interval
+        self._idx = 0
+        self._last = 0.0
+
+    def _next_url(self):
+        url = self.urls[self._idx % len(self.urls)]
+        self._idx += 1
+        return url
+
+    def post(self, method: str, params: list):
+        """POST JSON-RPC. Retry avec backoff sur 429/5xx/erreur réseau (endpoint suivant à chaque fois).
+        Une erreur JSON-RPC valide ("error") est levée immédiatement, sans retry."""
+        last_exc = None
+        for attempt in range(self.max_retries + 1):
+            gap = time.time() - self._last
+            if gap < self.min_interval:
+                time.sleep(self.min_interval - gap)
+            url = self._next_url()
+            try:
+                r = self.session.post(
+                    url,
+                    json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+                    timeout=self.timeout,
+                )
+            except Exception as exc:
+                last_exc = exc
+                time.sleep(0.5 * (2 ** attempt))
+                continue
+            self._last = time.time()
+            if r.status_code == 429 or r.status_code >= 500:
+                last_exc = RpcError(f"HTTP {r.status_code} depuis {url}")
+                time.sleep(0.5 * (2 ** attempt))
+                continue
+            r.raise_for_status()
+            data = r.json()
+            if "error" in data:
+                raise RpcError(f"{method}: {data['error'].get('message')}")
+            return data["result"]
+        raise last_exc
