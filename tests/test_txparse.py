@@ -88,6 +88,18 @@ class TestParseTradeTx(unittest.TestCase):
         self.assertEqual(len(trades), 1)
         self.assertEqual(trades[0]["side"], "buy")
 
+    def test_transaction_as_list_base64_format(self):
+        # encodage base64/base58 : transaction = [signatures, message] (liste, pas dict)
+        import base64
+        raw = txparse.BUY_DISCRIMINATOR + struct.pack("<QQ", 1_000_000, 100_000_000)
+        tx = make_tx([{"programId": txparse.PUMPFUN_PROGRAM_ID,
+                       "data": base64.b64encode(raw).decode()}])
+        tx["transaction"] = [["sig123"], tx["transaction"]["message"]]
+        trades = txparse.parse_trade_tx(tx)
+        self.assertEqual(len(trades), 1)
+        self.assertEqual(trades[0]["side"], "buy")
+        self.assertEqual(trades[0]["trader"], "Trader111")
+
     def test_inner_instructions_counted(self):
         tx = make_tx([], pre=10**9, post=10**9 - 100_000_000)
         tx["meta"]["innerInstructions"] = [

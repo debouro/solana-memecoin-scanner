@@ -68,7 +68,13 @@ def parse_trade_tx(tx: dict, program_id: str = PUMPFUN_PROGRAM_ID):
     d'instruction ; is_bundle si plusieurs instructions pump.fun dans la même tx.
     """
     meta = tx.get("meta") or {}
-    msg = (tx.get("transaction") or {}).get("message") or {}
+    txobj = tx.get("transaction") or {}
+    if isinstance(txobj, list):
+        # encodages base64/base58 : transaction = [signatures, message]
+        msg = txobj[1] if len(txobj) > 1 and isinstance(txobj[1], dict) else {}
+    else:
+        # encodage json/jsonParsed : transaction = {"signatures": ..., "message": ...}
+        msg = txobj.get("message") or {}
     keys = [k["pubkey"] if isinstance(k, dict) else k for k in msg.get("accountKeys", [])]
     trader = keys[0] if keys else None
     pre = (meta.get("preBalances") or [0])[0]
