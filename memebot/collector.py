@@ -8,7 +8,7 @@ import os
 import time
 from pathlib import Path
 
-from . import alerter, bonding, db
+from . import alerter, bonding, db, watch
 from .paper_guard import assert_paper_mode
 from .tracker import CoinTracker, GapDetector
 
@@ -157,8 +157,21 @@ class Collector:
         decision_label = f"mcap_{int(self.s.mcap_thresholds_usd[0])}"
         if any(t.label == decision_label for t in triggers):
             self._maybe_alert(mint, ts, mcap_usd, triggers)
+        if mcap_usd is not None:
+            for alert_id in watch.fire_due(self.conn, mint, mcap_usd, ts, self._watch_sender()):
+                self.journal.append({"type": "watch_alert_fired", "mint": mint,
+                                     "alert_id": alert_id, "mcap_usd": mcap_usd, "ts": ts})
         if bc.complete:
             db.mark_migrated(self.conn, mint, ts)
+
+    def _watch_sender(self):
+        def send(chat_id, text_html, buttons):
+            token = self.s.telegram_bot_token
+            if not token:
+                return
+            from .notify import send_telegram_message
+            send_telegram_message(token, int(chat_id), text_html, buttons, timeout=self.s.request_timeout_s)
+        return send
 
     def _alert_sender(self):
         def send(mint, text_html, buttons):

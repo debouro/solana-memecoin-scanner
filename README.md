@@ -68,6 +68,16 @@ Si le Mac est éteint, rien ne redémarre tout seul (prévoir une tâche planifi
 Après un `/restart` ou un `/maj`, les services tournent **détachés** (plus d'onglet titré « …bot »/« …collect ») :
 vérifier avec `ps aux | grep "memebot.cli" | grep -v grep`, logs dans `bot.log` / `collect.log`.
 
+### Alertes de seuil personnalisées : `/alerte <mint>`
+
+1. Envoie `/alerte <mint>` au bot.
+2. Le bot demande le seuil au clavier : réponds par un nombre (`25000`, `25k`, `1.5m`…).
+3. Dès que le collecteur voit le coin atteindre ce market cap, tu reçois :
+   `💰 <Nom> a atteint 25.0K $ de MarketCap !` puis `CA : <mint>` (+ bouton 📈 Chart).
+
+Chaque alerte ne se déclenche qu'une fois ; plusieurs seuils par coin sont possibles.
+`/alertes` liste tes alertes actives. Ce sont des notifications PAPER (aucun ordre, pas un conseil financier).
+
 ### Mise à jour du code depuis Telegram : `/maj`
 
 `/maj` (propriétaire uniquement) fait tout d'un coup :

@@ -82,6 +82,15 @@ CREATE TABLE IF NOT EXISTS verdicts (
     verdict TEXT NOT NULL,
     details_json TEXT
 );
+CREATE TABLE IF NOT EXISTS watch_alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id INTEGER NOT NULL,
+    mint TEXT NOT NULL,
+    threshold_usd REAL NOT NULL,
+    created_at REAL NOT NULL,
+    fired_at REAL,
+    active INTEGER NOT NULL DEFAULT 1
+);
 """
 
 
@@ -207,6 +216,45 @@ def latest_verdict(conn):
     if row is None:
         return None
     return {"computed_at": row[0], "verdict": row[1], "details": json.loads(row[2])}
+
+
+def add_watch_alert(conn, chat_id, mint, threshold_usd, created_at) -> int:
+    cur = conn.execute(
+        "INSERT INTO watch_alerts(chat_id, mint, threshold_usd, created_at) VALUES (?, ?, ?, ?)",
+        (int(chat_id), mint, threshold_usd, created_at),
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def due_watch_alerts(conn, mint, mcap_usd):
+    """Alertes personnalisées actives, non déclenchées, dont le seuil est atteint."""
+    rows = conn.execute(
+        "SELECT id, chat_id, mint, threshold_usd, created_at FROM watch_alerts "
+        "WHERE mint=? AND active=1 AND fired_at IS NULL AND threshold_usd <= ? ORDER BY threshold_usd",
+        (mint, mcap_usd),
+    ).fetchall()
+    return [
+        {"id": r[0], "chat_id": r[1], "mint": r[2], "threshold_usd": r[3], "created_at": r[4]}
+        for r in rows
+    ]
+
+
+def mark_watch_fired(conn, alert_id, fired_at) -> None:
+    conn.execute("UPDATE watch_alerts SET fired_at=?, active=0 WHERE id=?", (fired_at, alert_id))
+    conn.commit()
+
+
+def list_watch_alerts(conn, active_only=False):
+    sql = "SELECT id, chat_id, mint, threshold_usd, created_at, fired_at, active FROM watch_alerts"
+    if active_only:
+        sql += " WHERE active=1"
+    sql += " ORDER BY id"
+    return [
+        {"id": r[0], "chat_id": r[1], "mint": r[2], "threshold_usd": r[3],
+         "created_at": r[4], "fired_at": r[5], "active": r[6]}
+        for r in conn.execute(sql).fetchall()
+    ]
 
 
 def counts(conn) -> dict:

@@ -5,10 +5,11 @@ import os
 import time
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from . import auth, restart as restart_mod
-from .db import counts, latest_verdict, set_meta
+from . import auth, db, restart as restart_mod
+from .alerts import fmt_usd
+from .db import counts, get_meta, latest_verdict, set_meta
 from .paper_guard import assert_paper_mode
 
 HELP_TEXT = (
@@ -22,7 +23,9 @@ HELP_TEXT = (
     "/alertdemo - exemple d'alerte formatée (si déverrouillé)\n"
     "/restart collecteur|bot - redémarre un service (propriétaire uniquement)\n"
     "/stop collecteur|bot - arrête un service proprement (propriétaire uniquement)\n"
-    "/maj - git pull + redémarre collecteur et bot (propriétaire uniquement)"
+    "/maj - git pull + redémarre collecteur et bot (propriétaire uniquement)\n"
+    "/alerte <mint> - notification quand le coin atteint un seuil de marketcap (tu entres le seuil au clavier)\n"
+    "/alertes - liste tes alertes de seuil personnalisées"
 )
 
 RULES_TEXT = (
@@ -191,6 +194,68 @@ def build_application(settings, conn):
         await asyncio.sleep(1)
         os._exit(0)
 
+    async def alerte_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """/alerte <mint> — démarre le dialogue : le bot demande le seuil au clavier."""
+        if not is_owner(update):
+            return
+        args = context.args or []
+        chat_id = update.effective_chat.id
+        if not args:
+            set_meta(conn, f"pending_watch_alert:{chat_id}", None)
+            await update.message.reply_text(
+                "Usage : /alerte <mint> — puis entre le seuil de marketcap en $ au clavier "
+                "(exemples : 25000, 25k, 1.5m)."
+            )
+            return
+        mint = args[0].strip()
+        set_meta(conn, f"pending_watch_alert:{chat_id}", mint)
+        coin = conn.execute("SELECT name, symbol FROM coins WHERE mint=?", (mint,)).fetchone()
+        label = f"{coin[0]} ({coin[1]})" if coin else mint
+        await update.message.reply_text(
+            f"À quel seuil de marketcap (en $) veux-tu être notifié pour {label} ?\n"
+            "Réponds par un nombre, ex : 25000 ou 25k. (/alerte pour annuler)"
+        )
+
+    async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Saisie clavier du seuil après /alerte <mint>."""
+        if not is_owner(update):
+            return
+        from .watch import parse_threshold
+
+        chat_id = update.effective_chat.id
+        mint = get_meta(conn, f"pending_watch_alert:{chat_id}")
+        if not mint:
+            return
+        threshold = parse_threshold(update.message.text)
+        if threshold is None:
+            await update.message.reply_text(
+                "Seuil invalide. Réponds par un nombre, ex : 25000 ou 25k. (/alerte pour annuler)"
+            )
+            return
+        set_meta(conn, f"pending_watch_alert:{chat_id}", None)
+        alert_id = db.add_watch_alert(conn, chat_id, mint, threshold, time.time())
+        await update.message.reply_text(
+            f"✅ Alerte #{alert_id} enregistrée : tu seras notifié quand "
+            f"<code>{mint}</code> atteindra {fmt_usd(threshold)} de marketcap.",
+            parse_mode="HTML",
+        )
+
+    async def alertes_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """/alertes — liste les alertes de seuil personnalisées actives."""
+        if not is_owner(update):
+            return
+        rows = db.list_watch_alerts(conn, active_only=True)
+        if not rows:
+            await update.message.reply_text(
+                "Aucune alerte de seuil active. Crée-en une avec /alerte <mint>."
+            )
+            return
+        lines = ["Tes alertes de seuil actives :"]
+        for r in rows:
+            state = "✅ déclenchée" if r["fired_at"] else "⏳ en attente"
+            lines.append(f"#{r['id']} · <code>{r['mint'][:12]}…</code> · seuil {fmt_usd(r['threshold_usd'])} · {state}")
+        await update.message.reply_text("\n".join(lines), parse_mode="HTML")
+
     async def stop_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         """/stop collecteur|bot — réservé au propriétaire. Le collecteur s'arrête via STOP ;
         le bot s'éteint après avoir répondu (relançable avec /restart bot ou /maj)."""
@@ -267,5 +332,8 @@ def build_application(settings, conn):
     app.add_handler(CommandHandler("restart", restart_cmd))
     app.add_handler(CommandHandler("stop", stop_cmd))
     app.add_handler(CommandHandler("maj", maj))
+    app.add_handler(CommandHandler("alerte", alerte_cmd))
+    app.add_handler(CommandHandler("alertes", alertes_cmd))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.add_handler(CallbackQueryHandler(on_button))
     return app
