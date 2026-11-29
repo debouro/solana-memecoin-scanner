@@ -122,6 +122,27 @@ class TestParseTradeTx(unittest.TestCase):
         self.assertEqual(trades[0]["side"], "buy")
         self.assertEqual(trades[0]["trader"], "Trader111")
 
+    def test_fallback_on_sol_balance_delta_when_discriminator_unknown(self):
+        # instruction pump.fun avec un discriminateur inconnu : le repli solde SOL détecte l'achat
+        raw = bytes.fromhex("0830be07b644b7e5")  # 8 octets, pas buy/sell
+        tx = make_tx([{"programId": txparse.PUMPFUN_PROGRAM_ID,
+                       "data": txparse.b58encode(raw)}],
+                     pre=10**9, post=10**9 - 500_005_000)  # le payeur perd 0.5 SOL + fee
+        tx["meta"]["fee"] = 5000
+        trades = txparse.parse_trade_tx(tx)
+        self.assertEqual(len(trades), 1)
+        self.assertEqual(trades[0]["side"], "buy")
+        self.assertAlmostEqual(trades[0]["sol_amount"], 0.5, places=6)
+
+    def test_sell_fallback_on_positive_delta(self):
+        raw = bytes.fromhex("0830be07b644b7e5")
+        tx = make_tx([{"programId": txparse.PUMPFUN_PROGRAM_ID,
+                       "data": txparse.b58encode(raw)}],
+                     pre=10**9, post=10**9 + 300_000_000)
+        trades = txparse.parse_trade_tx(tx)
+        self.assertEqual(trades[0]["side"], "sell")
+        self.assertAlmostEqual(trades[0]["sol_amount"], 0.3, places=9)
+
     def test_inner_instructions_counted(self):
         tx = make_tx([], pre=10**9, post=10**9 - 100_000_000)
         tx["meta"]["innerInstructions"] = [
