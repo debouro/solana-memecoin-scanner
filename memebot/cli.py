@@ -19,6 +19,8 @@ def main(argv=None) -> None:
     sub.add_parser("bot", help="lancer le panneau Telegram")
     sub.add_parser("analyze", help="analyse hors ligne : étiquettes, signaux, verdict")
     sub.add_parser("daily-check", help="rapport de santé de la collecte")
+    p_test = sub.add_parser("test-rpc", help="diagnostic live : signatures + parsing d'une tx pour un mint")
+    p_test.add_argument("mint")
     args = parser.parse_args(argv)
 
     settings = Settings.from_env()
@@ -81,6 +83,25 @@ def main(argv=None) -> None:
         n_signals = analyze.run_signals(conn, settings)
         result = analyze.run_verdict(conn, settings)
         print(f"Étiquettes : {n_labels} | signaux : {n_signals} | verdict : {result.verdict.value}")
+    elif args.cmd == "test-rpc":
+        from . import txparse
+        from .sources.solana_rpc import SolanaRpcSource
+
+        rpc = SolanaRpcSource(settings.solana_rpc_url, settings.pumpfun_program_id, settings.request_timeout_s)
+        addr = rpc.bonding_curve_address(args.mint)
+        print(f"bonding curve: {addr}")
+        raw = rpc.get_bonding_curve(args.mint)
+        print(f"compte bonding curve: {'présent' if raw else 'ABSENT'}")
+        sigs = rpc.recent_signatures(args.mint, limit=5)
+        print(f"signatures récentes: {len(sigs)}")
+        for s in sigs[:3]:
+            try:
+                tx = rpc.get_transaction(s)
+            except Exception as exc:
+                print(f"  {s[:16]}... getTransaction ERREUR: {exc}")
+                continue
+            trades = txparse.parse_trade_tx(tx) if tx else []
+            print(f"  {s[:16]}... -> {trades[:2] if trades else 'aucun trade pump.fun détecté'}")
     elif args.cmd == "daily-check":
         from . import db
         from .daily_check import daily_check, format_report

@@ -84,6 +84,7 @@ class Collector:
         self.trackers: dict = {}
         self.gap_detector = GapDetector(settings.gap_threshold_s)
         self._trade_cycle = 0
+        self._cycle = 0
         self._sol_price = None
         self._sol_price_ts = 0.0
         self._stop = Path(settings.stop_file)
@@ -322,11 +323,13 @@ class Collector:
             self.poll_post_migration(ts)
         except Exception as exc:
             self.journal.append({"type": "post_migration_error", "error": str(exc), "ts": ts})
-        self._poll_trades(ts)
+        self._cycle += 1
+        if self._cycle % 12 == 0:  # trades toutes les ~12 cycles (le RPC public est limité en débit)
+            self._poll_trades(ts)
 
     TRADE_COINS_PER_CYCLE = 25
     TRADE_SIG_LIMIT = 10
-    TRADE_TX_PER_COIN = 5
+    TRADE_TX_PER_COIN = 3
 
     def _poll_trades(self, ts: float) -> None:
         """Lecture des trades on-chain (round-robin sur les coins actifs, signatures récentes)."""
@@ -338,24 +341,27 @@ class Collector:
         start = self._trade_cycle % len(rows)
         self._trade_cycle += 1
         subset = (rows[start:] + rows[:start])[: self.TRADE_COINS_PER_CYCLE]
+        total_sigs = total_new = total_inserted = 0
         for mint, creator in subset:
             try:
                 sigs = self.rpc.recent_signatures(mint, limit=self.TRADE_SIG_LIMIT)
             except Exception as exc:
                 self.journal.append({"type": "trade_poll_error", "mint": mint, "error": str(exc), "ts": ts})
                 continue
+            total_sigs += len(sigs)
             new_sigs = [
                 s for s in sigs
                 if not self.conn.execute(
                     "SELECT 1 FROM trades WHERE signature=? AND mint=?", (s, mint)
                 ).fetchone()
             ]
-            count = 0
-            parsed = 0
+            total_new += len(new_sigs)
             for sig in new_sigs[: self.TRADE_TX_PER_COIN]:
                 try:
                     tx = self.rpc.get_transaction(sig)
-                except Exception:
+                except Exception as exc:
+                    self.journal.append({"type": "trade_tx_error", "mint": mint, "sig": sig,
+                                         "error": str(exc), "ts": ts})
                     continue
                 if not tx:
                     continue
@@ -365,7 +371,6 @@ class Collector:
                     self.journal.append({"type": "trade_parse_error", "mint": mint, "sig": sig,
                                          "error": str(exc), "ts": ts})
                     continue
-                parsed += len(trades)
                 for t in trades:
                     if db.insert_trade(
                         self.conn, signature=sig, mint=mint, ts=tx.get("blockTime") or ts,
@@ -373,10 +378,9 @@ class Collector:
                         trader=t["trader"], is_creator=int(t["trader"] == creator),
                         is_bundle=int(t["is_bundle"]),
                     ):
-                        count += 1
-            if new_sigs:
-                self.journal.append({"type": "trade_poll", "mint": mint, "sigs": len(sigs),
-                                     "new": len(new_sigs), "parsed": parsed, "inserted": count, "ts": ts})
+                        total_inserted += 1
+        self.journal.append({"type": "trade_poll_summary", "coins": len(subset), "sigs": total_sigs,
+                             "new": total_new, "inserted": total_inserted, "ts": ts})
 
     async def _ws_loop(self) -> None:
         backoff = 1.0

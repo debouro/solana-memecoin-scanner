@@ -26,7 +26,10 @@ class SolanaRpcSource:
             timeout=self.timeout,
         )
         r.raise_for_status()
-        return r.json()["result"]
+        data = r.json()
+        if "error" in data:
+            raise RuntimeError(f"{method}: {data['error'].get('message')}")
+        return data["result"]
 
     def get_bonding_curve(self, mint: str):
         """Données brutes (bytes) du compte bonding curve, ou None si le compte n'existe pas."""
@@ -43,7 +46,8 @@ class SolanaRpcSource:
         return [s["signature"] for s in result]
 
     def get_transaction(self, signature: str):
-        return self._post("getTransaction", [signature, {"encoding": "json", "maxSupportedTransactionVersion": 0}])
+        # base64 : compatible transactions versionnées (v0) ; data des instructions en base64
+        return self._post("getTransaction", [signature, {"encoding": "base64", "maxSupportedTransactionVersion": 0}])
 
     def get_bonding_curves(self, mints: list, chunk: int = 100) -> dict:
         """Batch : {mint: bytes | None} via getMultipleAccounts (100 comptes max par appel)."""
