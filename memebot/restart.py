@@ -34,3 +34,27 @@ def wait_lock_release(lock_path, timeout_s=30.0, step_s=1.0) -> bool:
             return True
         time.sleep(step_s)
     return not Path(lock_path).exists()
+
+
+def pending_restarts(conn, now=None, window_s=300.0) -> dict:
+    """Redémarrages récents non encore confirmés : {'bot': ts_raw, 'collecteur': ts_raw}.
+
+    Un redémarrage est « en attente » si last_restart_<cible> existe, n'est pas encore
+    acquitté (last_restart_<cible>_ack) et date de moins de window_s secondes.
+    """
+    from . import db
+
+    now = time.time() if now is None else now
+    out = {}
+    for target in ("bot", "collecteur"):
+        raw = db.get_meta(conn, f"last_restart_{target}")
+        ack = db.get_meta(conn, f"last_restart_{target}_ack")
+        if not raw or ack == raw:
+            continue
+        try:
+            ts = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if now - ts <= window_s:
+            out[target] = raw
+    return out

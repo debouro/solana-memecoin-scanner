@@ -167,6 +167,44 @@ def build_application(settings, conn):
             await asyncio.sleep(1)
             os._exit(0)
 
+    async def _on_startup(app):
+        """Confirme les redémarrages récents : le nouveau bot prévient le propriétaire
+        qu'il est bien revenu après /restart bot ; pour /restart collecteur, on vérifie
+        15 s plus tard que le verrou du collecteur est bien présent."""
+        from .db import get_meta, set_meta
+        from .restart import pending_restarts
+
+        pending = pending_restarts(conn)
+        if not pending:
+            return
+        owner = get_meta(conn, "owner_chat_id")
+        for target, raw in pending.items():
+            ts = float(raw)
+            when_str = time.strftime("%H:%M:%S", time.gmtime(ts))
+            if target == "bot" and owner:
+                await app.bot.send_message(
+                    int(owner),
+                    f"✅ Bot redémarré avec succès (demande /restart bot à {when_str}).",
+                )
+            set_meta(conn, f"last_restart_{target}_ack", raw)
+            if target == "collecteur":
+                async def check_collect(context, _raw=raw):
+                    lock = restart_mod.PROJECT_DIR / "memebot.lock"
+                    owner_now = get_meta(conn, "owner_chat_id")
+                    if owner_now:
+                        msg = (
+                            "✅ Collecteur bien relancé après /restart collecteur "
+                            "(verrou actif, logs : collect.log)."
+                            if lock.exists()
+                            else "⚠️ /restart collecteur : aucun verrou collecteur détecté — consulter collect.log."
+                        )
+                        await context.bot.send_message(int(owner_now), msg)
+                    set_meta(conn, "last_restart_collecteur_ack", _raw)
+
+                app.job_queue.run_once(check_collect, when=15)
+
+    app.post_init = _on_startup
+
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("panel", panel))
