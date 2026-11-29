@@ -100,6 +100,28 @@ class TestParseTradeTx(unittest.TestCase):
         self.assertEqual(trades[0]["side"], "buy")
         self.assertEqual(trades[0]["trader"], "Trader111")
 
+    def test_jsonparsed_format(self):
+        # format jsonParsed : transaction en dict, accountKeys en objets, data en paire [b64, "base64"]
+        import base64
+        raw = txparse.BUY_DISCRIMINATOR + struct.pack("<QQ", 1_000_000, 100_000_000)
+        tx = {
+            "blockTime": 1700000000,
+            "meta": {"preBalances": [10**9] + [0] * 5, "postBalances": [10**9 - 100_000_000] + [0] * 5,
+                     "innerInstructions": []},
+            "transaction": {
+                "signatures": ["sig1"],
+                "message": {
+                    "accountKeys": [{"pubkey": "Trader111", "signer": True, "writable": True}] + ["Other"] * 5,
+                    "instructions": [{"programId": txparse.PUMPFUN_PROGRAM_ID, "accounts": [0, 1],
+                                      "data": [base64.b64encode(raw).decode(), "base64"]}],
+                },
+            },
+        }
+        trades = txparse.parse_trade_tx(tx)
+        self.assertEqual(len(trades), 1)
+        self.assertEqual(trades[0]["side"], "buy")
+        self.assertEqual(trades[0]["trader"], "Trader111")
+
     def test_inner_instructions_counted(self):
         tx = make_tx([], pre=10**9, post=10**9 - 100_000_000)
         tx["meta"]["innerInstructions"] = [

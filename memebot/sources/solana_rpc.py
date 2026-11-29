@@ -41,14 +41,17 @@ class SolanaRpcSource:
         return [s["signature"] for s in result]
 
     def get_transaction(self, signature: str):
-        # base64 : compatible tx versionnées ; pump.fun émet du v1 -> maxSupportedTransactionVersion=1,
-        # avec repli sur 0 si le nœud ne le supporte pas
-        try:
-            return self._post("getTransaction", [signature, {"encoding": "base64", "maxSupportedTransactionVersion": 1}])
-        except RpcError as exc:
-            if "version" in str(exc).lower():
-                return self._post("getTransaction", [signature, {"encoding": "base64", "maxSupportedTransactionVersion": 0}])
-            raise
+        # jsonParsed : la tx est renvoyée en JSON parsé (accountKeys en objets, data des instructions
+        # en paire [base64, "base64"]) — indispensable pour lire les instructions pump.fun.
+        # pump.fun émet des tx v1 -> maxSupportedTransactionVersion=1, avec repli sur 0.
+        for mstv in (1, 0):
+            try:
+                return self._post("getTransaction", [signature, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": mstv}])
+            except RpcError as exc:
+                if "version" in str(exc).lower() and mstv == 1:
+                    continue
+                raise
+        raise RpcError("getTransaction: aucune version supportée")
 
     def get_bonding_curves(self, mints: list, chunk: int = 100) -> dict:
         """Batch : {mint: bytes | None} via getMultipleAccounts (100 comptes max par appel)."""

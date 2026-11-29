@@ -109,7 +109,12 @@ def main(argv=None) -> None:
                 tx = None
             if tx:
                 txobj = tx.get("transaction")
-                msg = txobj[1] if isinstance(txobj, list) and len(txobj) > 1 else (txobj or {}).get("message", {})
+                if isinstance(txobj, list) and len(txobj) > 1 and isinstance(txobj[1], dict):
+                    msg = txobj[1]
+                elif isinstance(txobj, dict):
+                    msg = txobj.get("message") or {}
+                else:
+                    msg = {}
                 ixs = list((msg or {}).get("instructions", []))
                 for inner in (tx.get("meta") or {}).get("innerInstructions", []):
                     ixs.extend(inner.get("instructions", []))
