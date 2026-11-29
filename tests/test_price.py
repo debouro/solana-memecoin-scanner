@@ -5,7 +5,12 @@ from memebot import bonding, price
 
 
 def make_account(vtr, vsr, supply, complete=0):
-    return struct.pack("<8s5QB", b"\x00" * 8, vtr, vsr, 0, 0, supply, complete)
+    # courbe standard prouvée : écarts virtuels exacts (73e12 tokens / 30 SOL)
+    if supply == bonding.STANDARD_SUPPLY_RAW:
+        rtr, rsr = vtr - 73_000_000_000_000, vsr - 30_000_000_000
+    else:
+        rtr, rsr = 0, 0
+    return struct.pack("<8s5QB", b"\x00" * 8, vtr, vsr, rtr, rsr, supply, complete)
 
 
 class FakeRpc:
@@ -50,6 +55,14 @@ class TestCurrentMarketCap(unittest.TestCase):
         rpc = FakeRpc(make_account(10**15, 30_000_000_000, bonding.STANDARD_SUPPLY_RAW, complete=1))
         mcap = price.current_market_cap_usd("M", rpc, FakeDex(777.0), FakeGecko(100.0))
         self.assertEqual(mcap, 777.0)
+
+    def test_dexscreener_fallback_when_curve_not_standard(self):
+        # compte présent mais écarts impossibles (mayhem / hors SOL) : mcap courbe = NULL -> DexScreener
+        raw = struct.pack("<8s5QB", b"\x00" * 8, 1_072_664_765_013_643, 159_695_752_586_648,
+                          792_764_765_013_643, 49_893_386_247, bonding.STANDARD_SUPPLY_RAW, 0)
+        rpc = FakeRpc(raw)
+        mcap = price.current_market_cap_usd("M", rpc, FakeDex(3260.0), FakeGecko(100.0))
+        self.assertEqual(mcap, 3260.0)
 
     def test_none_when_everything_fails(self):
         class BadRpc:

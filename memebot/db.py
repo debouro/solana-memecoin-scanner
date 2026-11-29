@@ -179,6 +179,15 @@ def mark_migrated(conn, mint, migrated_at) -> None:
     conn.commit()
 
 
+def set_curve_type(conn, mint, curve_type) -> None:
+    """Enregistre le type de courbe une seule fois (standard prouvée / mayhem / unknown)."""
+    conn.execute(
+        "UPDATE coins SET curve_type=? WHERE mint=? AND (curve_type IS NULL OR curve_type='unknown')",
+        (curve_type, mint),
+    )
+    conn.commit()
+
+
 def insert_post_migration_price(conn, *, mint, ts, offset_label, price_usd, liquidity_usd, volume_usd) -> None:
     conn.execute(
         "INSERT INTO post_migration_prices(mint, ts, offset_label, price_usd, liquidity_usd, volume_usd) "

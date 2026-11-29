@@ -124,12 +124,46 @@ class TestProcessCoinCurveFallback(unittest.TestCase):
         dex = FakeDex({mint: 999999.0})
         col, conn, journal = make_collector(dex)
         db.insert_coin(conn, mint, "Ok", "OK", "creator3", 1000.0)
-        raw = make_account(1_073_000_000_000_000, 30_000_000_000, 0, 0, bonding.STANDARD_SUPPLY_RAW)
+        # courbe standard prouvée à la création (vtr-rtr=73e12, vsr-rsr=30 SOL)
+        raw = make_account(1_073_000_000_000_000, 30_000_000_000,
+                           1_000_000_000_000_000, 0, bonding.STANDARD_SUPPLY_RAW)
         col.process_coin(mint, 2000.0, raw)
         self.assertEqual(dex.calls, 0)
         self.assertEqual([e for e in journal.events if e.get("type") == "curve_mcap_fallback_dex"], [])
         row = conn.execute("SELECT mcap_usd FROM snapshots WHERE mint=?", (mint,)).fetchone()
         self.assertIsNone(row)  # mcap ~ 2796 $ < 12000 : aucun seuil franchi
+        ctype = conn.execute("SELECT curve_type FROM coins WHERE mint=?", (mint,)).fetchone()[0]
+        self.assertEqual(ctype, "standard")
+
+    def test_non_standard_curve_labelled_unknown_and_uses_dex(self):
+        # cas réel Pork Pork (test-rpc) : écarts virtuels impossibles -> type 'unknown', mcap DexScreener
+        mint = "mint4"
+        dex = FakeDex({mint: 11000.0})
+        col, conn, journal = make_collector(dex)
+        db.insert_coin(conn, mint, "Pork Pork", "PORK", "creator4", 1000.0)
+        raw = make_account(1_072_664_765_013_643, 159_695_752_586_648,
+                           792_764_765_013_643, 49_893_386_247, bonding.STANDARD_SUPPLY_RAW)
+        col.process_coin(mint, 2000.0, raw)
+        ctype = conn.execute("SELECT curve_type FROM coins WHERE mint=?", (mint,)).fetchone()[0]
+        self.assertEqual(ctype, "unknown")
+        self.assertEqual(
+            [e["mcap_usd"] for e in journal.events if e.get("type") == "curve_mcap_fallback_dex"],
+            [11000.0],
+        )
+
+    def test_mayhem_curve_labelled_mayhem_and_mcap_none(self):
+        mint = "mint5"
+        dex = FakeDex({mint: None})
+        col, conn, journal = make_collector(dex)
+        db.insert_coin(conn, mint, "May", "MAY", "creator5", 1000.0)
+        raw = make_account(2_146_000_000_000_000, 30_000_000_000,
+                           2_000_000_000_000_000, 0, bonding.MAYHEM_SUPPLY_RAW)
+        col.process_coin(mint, 2000.0, raw)
+        ctype = conn.execute("SELECT curve_type FROM coins WHERE mint=?", (mint,)).fetchone()[0]
+        self.assertEqual(ctype, "mayhem")
+        self.assertEqual([e for e in journal.events if e.get("type") == "curve_mcap_fallback_dex" and e["mcap_usd"] is not None], [])
+        row = conn.execute("SELECT mcap_usd FROM snapshots WHERE mint=?", (mint,)).fetchone()
+        self.assertIsNone(row)
 
 
 if __name__ == "__main__":

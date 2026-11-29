@@ -7,6 +7,8 @@ LAMPORTS_PER_SOL = 1_000_000_000
 RAW_PER_WHOLE_TOKEN = 1_000_000  # 6 décimales
 STANDARD_SUPPLY_RAW = 1_000_000_000_000_000  # 1 milliard de tokens
 MAYHEM_SUPPLY_RAW = 2_000_000_000_000_000    # 2 milliards (mode « mayhem »)
+STANDARD_VIRTUAL_TOKEN_GAP = 73_000_000_000_000    # vtr - rtr, constant sur une courbe standard
+STANDARD_VIRTUAL_SOL_LAMPORTS = 30_000_000_000     # vsr - rsr (30 SOL), idem
 
 _DISCRIMINATOR_LEN = 8
 
@@ -37,23 +39,26 @@ def curve_type(token_total_supply: int) -> str:
     return "unknown"
 
 
-def curve_consistent(bc: BondingCurve) -> bool:
-    """Faux si les champs parsés sont physiquement impossibles (mauvais layout de compte).
+def is_standard_curve(bc: BondingCurve) -> bool:
+    """True seulement si la courbe standard est prouvée : offre 1 Md ET écarts virtuels exacts.
 
-    Une courbe à produit constant vérifie toujours : réserves virtuelles >= réelles,
-    et mcap_sol = vsr/vtr * supply <= ~3.7x vsr (car supply/vtr croît de 0.93 à ~3.7).
-    Au-delà, le parse est faux : on ne devine jamais une valeur.
+    Sur une vraie courbe pump.fun standard, vtr - rtr vaut toujours 73e12 et vsr - rsr 30 SOL.
+    En mode mayhem un agent déplace la réserve de SOL (et offre = 2 Md) ; hors SOL idem :
+    sans preuve de cotation en SOL, la market cap reste vide — jamais devinée.
     """
-    if bc.virtual_token_reserves <= 0 or bc.virtual_sol_reserves <= 0:
-        return False
-    if bc.virtual_token_reserves < bc.real_token_reserves:
-        return False
-    if bc.virtual_sol_reserves < bc.real_sol_reserves:
-        return False
-    if curve_type(bc.token_total_supply) == "unknown":
-        return False
-    mcap_sol = bc.virtual_sol_reserves / bc.virtual_token_reserves * bc.token_total_supply / LAMPORTS_PER_SOL
-    return mcap_sol <= 4.0 * bc.virtual_sol_reserves / LAMPORTS_PER_SOL
+    return (
+        curve_type(bc.token_total_supply) == "standard"
+        and bc.virtual_token_reserves - bc.real_token_reserves == STANDARD_VIRTUAL_TOKEN_GAP
+        and bc.virtual_sol_reserves - bc.real_sol_reserves == STANDARD_VIRTUAL_SOL_LAMPORTS
+    )
+
+
+def classify_curve(bc: BondingCurve) -> str:
+    """'standard' (prouvée), 'mayhem' (offre 2 Md) ou 'unknown' — enregistrée, jamais devinée."""
+    if is_standard_curve(bc):
+        return "standard"
+    t = curve_type(bc.token_total_supply)
+    return t if t == "mayhem" else "unknown"
 
 
 def price_lamports_per_raw_token(bc: BondingCurve):
@@ -64,7 +69,7 @@ def price_lamports_per_raw_token(bc: BondingCurve):
 
 
 def price_usd_per_token(bc: BondingCurve, sol_price_usd):
-    if not curve_consistent(bc) or sol_price_usd is None:
+    if not is_standard_curve(bc) or sol_price_usd is None:
         return None
     price_lamports = price_lamports_per_raw_token(bc)
     if price_lamports is None:
@@ -73,8 +78,8 @@ def price_usd_per_token(bc: BondingCurve, sol_price_usd):
 
 
 def market_cap(bc: BondingCurve, sol_price_usd):
-    """Retourne (mcap_sol, mcap_usd). (None, None) si la courbe est illisible : jamais deviné."""
-    if not curve_consistent(bc):
+    """Retourne (mcap_sol, mcap_usd). (None, None) si la courbe n'est pas standard prouvée : jamais deviné."""
+    if not is_standard_curve(bc):
         return None, None
     price_lamports = price_lamports_per_raw_token(bc)
     if price_lamports is None:

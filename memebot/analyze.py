@@ -30,8 +30,8 @@ def run_labels(conn, settings) -> int:
     n = 0
     threshold = settings.mcap_thresholds_usd[0]
     for mint, curve_type in conn.execute("SELECT mint, curve_type FROM coins").fetchall():
-        if curve_type in ("mayhem", "unknown"):
-            continue  # enregistrés, mais exclus de l'analyse
+        if curve_type != "standard":
+            continue  # mayhem / hors SOL / inconnu : enregistrés, mais exclus de l'analyse
         t_dec = decision_time(conn, mint, threshold)
         series = price_series_for(conn, mint)
         if t_dec is None or not series:
@@ -60,7 +60,9 @@ def run_labels(conn, settings) -> int:
 def run_signals(conn, settings) -> int:
     n = 0
     threshold = settings.mcap_thresholds_usd[0]
-    for (mint,) in conn.execute("SELECT mint FROM coins").fetchall():
+    for mint, curve_type in conn.execute("SELECT mint, curve_type FROM coins").fetchall():
+        if curve_type != "standard":
+            continue  # idem : seuls les coins standard prouvés sont analysés
         t_dec = decision_time(conn, mint, threshold)
         if t_dec is None:
             continue

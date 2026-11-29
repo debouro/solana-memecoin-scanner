@@ -98,7 +98,7 @@ def main(argv=None) -> None:
             print(f"  vtr={bc.virtual_token_reserves} vsr={bc.virtual_sol_reserves} "
                   f"rtr={bc.real_token_reserves} rsr={bc.real_sol_reserves}")
             print(f"  supply={bc.token_total_supply} complete={bc.complete} "
-                  f"type={bonding.curve_type(bc.token_total_supply)}")
+                  f"type={bonding.classify_curve(bc)} standard_prouvee={bonding.is_standard_curve(bc)}")
             mcap_sol, _ = bonding.market_cap(bc, None)
             print(f"  mcap calculee (SOL): {mcap_sol}")
         from .sources.coingecko import CoinGeckoSource

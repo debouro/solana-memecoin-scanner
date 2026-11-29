@@ -163,6 +163,7 @@ class Collector:
             bc = bonding.parse_bonding_curve(raw)
         except ValueError:
             return
+        db.set_curve_type(self.conn, mint, bonding.classify_curve(bc))
         if bc.complete:
             # coin migré : le mcap calculé depuis la courbe est faussé -> DexScreener pour les alertes
             db.mark_migrated(self.conn, mint, ts)
@@ -176,7 +177,7 @@ class Collector:
         mcap_sol, mcap_usd = bonding.market_cap(bc, self.sol_price_usd())
         price_usd = bonding.price_usd_per_token(bc, self.sol_price_usd())
         curve_progress = None
-        if bonding.curve_consistent(bc):
+        if bonding.is_standard_curve(bc):
             denom = bc.virtual_token_reserves + bc.real_token_reserves
             if denom > 0:
                 curve_progress = bc.real_token_reserves / denom
