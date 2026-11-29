@@ -5,7 +5,7 @@ Lit uniquement la base (ou une copie faite avec --backup-to), ne touche jamais a
 
 import time
 
-from . import db, labels, signals as signals_mod, verdict as verdict_mod
+from . import db, holders, labels, signals as signals_mod, verdict as verdict_mod
 
 
 def decision_time(conn, mint, threshold_usd: float):
@@ -81,12 +81,21 @@ def run_signals(conn, settings) -> int:
             ).fetchall()
         ]
         social = conn.execute("SELECT social_json FROM coins WHERE mint=?", (mint,)).fetchone()
+        creator_row = conn.execute("SELECT creator FROM coins WHERE mint=?", (mint,)).fetchone()
+        trows = conn.execute(
+            "SELECT trader, side, token_amount FROM trades WHERE mint=? AND ts<=?", (mint, t_dec)
+        ).fetchall()
+        hstats = holders.compute_holder_stats(
+            [{"trader": r[0], "side": r[1], "token_amount": r[2]} for r in trows],
+            creator=creator_row[0] if creator_row else None,
+        )
         events = {
             "created_ts": created[0] if created else None,
             "trades": trades,
             "snapshots": snaps,
             "has_social": bool(social and social[0]),
             "sol_price_usd": None,
+            "holder_stats": hstats,
         }
         sig = signals_mod.compute_signals(events, t_dec)
         for name, value in sig.items():

@@ -91,6 +91,15 @@ def compute_signals(events: dict, as_of: float) -> dict:
         out["top10_weight"] = last.get("top10_weight")
         out["curve_progress"] = last.get("curve_progress")
 
+    hs = events.get("holder_stats")  # calculé depuis les trades à t_decision (prioritaire)
+    if hs:
+        if hs.get("holders") is not None:
+            out["holders"] = float(hs["holders"])
+        if hs.get("top10_weight") is not None:
+            out["top10_weight"] = hs["top10_weight"]
+        if hs.get("top_wallet_weight") is not None:
+            out["top_wallet_weight"] = hs["top_wallet_weight"]
+
     if events.get("top_wallet_weight") is not None:
         out["top_wallet_weight"] = float(events["top_wallet_weight"])
     if events.get("creator_prior_coins") is not None:

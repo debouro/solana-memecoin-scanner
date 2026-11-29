@@ -53,6 +53,9 @@ class TestAnalyzePipeline(unittest.TestCase):
         self.assertEqual(sig["unique_buyers"], 2.0)
         self.assertEqual(sig["bundles_count"], 1.0)
         self.assertEqual(sig["time_to_threshold_s"], 100.0)
+        # holders/top10 calculés depuis les trades (holder_stats)
+        self.assertEqual(sig["holders"], 2.0)
+        self.assertAlmostEqual(sig["top_wallet_weight"], 2000.0 / 3000.0)
 
         result = analyze.run_verdict(self.conn, self.settings)
         self.assertEqual(result.verdict.value, "insuffisant")  # 1 coin < min 100

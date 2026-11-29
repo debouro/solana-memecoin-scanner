@@ -8,7 +8,7 @@ import os
 import time
 from pathlib import Path
 
-from . import alerter, bonding, db, txparse, watch
+from . import alerter, bonding, db, holders, txparse, watch
 from .paper_guard import assert_paper_mode
 from .tracker import CoinTracker, GapDetector
 
@@ -170,7 +170,17 @@ class Collector:
         if denom > 0:
             curve_progress = bc.real_token_reserves / denom
         triggers = self._tracker(mint).update(ts, mcap_usd)
+        creator_row = self.conn.execute("SELECT creator FROM coins WHERE mint=?", (mint,)).fetchone()
+        creator = creator_row[0] if creator_row else None
         for trigger in triggers:
+            trows = self.conn.execute(
+                "SELECT trader, side, token_amount FROM trades WHERE mint=? AND ts<=?",
+                (mint, trigger.at_ts),
+            ).fetchall()
+            hstats = holders.compute_holder_stats(
+                [{"trader": r[0], "side": r[1], "token_amount": r[2]} for r in trows],
+                creator=creator,
+            )
             db.insert_snapshot(
                 self.conn,
                 mint=mint,
@@ -178,9 +188,9 @@ class Collector:
                 trigger=trigger.label,
                 mcap_usd=mcap_usd,
                 price_usd=price_usd,
-                holders=None,
-                top10_weight=None,
-                creator_share=None,
+                holders=hstats["holders"],
+                top10_weight=hstats["top10_weight"],
+                creator_share=hstats["creator_share"],
                 curve_progress=curve_progress,
             )
             self.journal.append({"type": "snapshot", "mint": mint, "trigger": trigger.label,
