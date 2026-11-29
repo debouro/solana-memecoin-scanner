@@ -1,0 +1,41 @@
+"""Progression de la collecte : compteurs lisibles depuis Telegram (/progression)."""
+
+from . import db
+
+
+def progression(conn, decision_threshold_usd: float = 12000.0) -> dict:
+    """Compteurs de la collecte : coins, franchissements du seuil de décision, migrations, trades,
+    étiquettes, verdict, alertes de seuil actives."""
+    trigger = f"mcap_{int(decision_threshold_usd)}"
+    one = lambda sql, params=(): conn.execute(sql, params).fetchone()[0]
+    return {
+        "coins": one("SELECT COUNT(*) FROM coins"),
+        "crossed_decision": one(
+            "SELECT COUNT(DISTINCT mint) FROM snapshots WHERE trigger=?", (trigger,)
+        ),
+        "migrated": one("SELECT COUNT(*) FROM coins WHERE status='migrated'"),
+        "trades": one("SELECT COUNT(*) FROM trades"),
+        "snapshots": one("SELECT COUNT(*) FROM snapshots"),
+        "gaps": one("SELECT COUNT(*) FROM gaps"),
+        "post_migration_prices": one("SELECT COUNT(*) FROM post_migration_prices"),
+        "labels": one("SELECT COUNT(*) FROM labels"),
+        "gems": one("SELECT COUNT(*) FROM labels WHERE label='gem'"),
+        "signals": one("SELECT COUNT(*) FROM signals"),
+        "watch_alerts_active": one("SELECT COUNT(*) FROM watch_alerts WHERE active=1"),
+        "verdict": (db.latest_verdict(conn) or {}).get("verdict"),
+    }
+
+
+def format_progression(stats: dict, decision_threshold_usd: float = 12000.0) -> str:
+    verdict = stats.get("verdict") or "aucun (pas encore d'analyse)"
+    return (
+        "📊 Progression de la collecte\n"
+        f"🪙 Coins collectés : {stats['coins']}\n"
+        f"🎯 Ayant franchi {decision_threshold_usd / 1000:.0f}k $ (étiquetables) : {stats['crossed_decision']}\n"
+        f"🚀 Migrés : {stats['migrated']} (prix post-migration : {stats['post_migration_prices']})\n"
+        f"💱 Trades on-chain lus : {stats['trades']}\n"
+        f"📸 Instantanés : {stats['snapshots']} · trous notés : {stats['gaps']}\n"
+        f"🏷️ Étiquettes : {stats['labels']} (dont gems : {stats['gems']}) · signaux : {stats['signals']}\n"
+        f"🔔 Alertes de seuil actives : {stats['watch_alerts_active']}\n"
+        f"⚖️ Dernier verdict : {verdict}"
+    )

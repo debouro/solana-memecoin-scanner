@@ -25,7 +25,8 @@ HELP_TEXT = (
     "/stop collecteur|bot - arrête un service proprement (propriétaire uniquement)\n"
     "/maj - git pull + redémarre collecteur et bot (propriétaire uniquement)\n"
     "/alerte <mint> - notification de seuil de marketcap (saisie au clavier, hausse 📈 ou baisse 📉)\n"
-    "/alertes - liste tes alertes de seuil personnalisées"
+    "/alertes - liste tes alertes de seuil personnalisées\n"
+    "/progression - compteurs de la collecte (coins, 12k$, trades, verdict…)"
 )
 
 RULES_TEXT = (
@@ -262,6 +263,15 @@ def build_application(settings, conn):
             parse_mode="HTML",
         )
 
+    async def progression_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """/progression — compteurs de la collecte (coins, franchissements 12k$, trades, verdict…)."""
+        if not is_owner(update):
+            return
+        from .progress import format_progression, progression
+
+        stats = progression(conn, settings.mcap_thresholds_usd[0])
+        await update.message.reply_text(format_progression(stats, settings.mcap_thresholds_usd[0]))
+
     async def alertes_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         """/alertes — liste les alertes de seuil personnalisées actives."""
         if not is_owner(update):
@@ -382,6 +392,7 @@ def build_application(settings, conn):
     app.add_handler(CommandHandler("maj", maj))
     app.add_handler(CommandHandler("alerte", alerte_cmd))
     app.add_handler(CommandHandler("alertes", alertes_cmd))
+    app.add_handler(CommandHandler("progression", progression_cmd))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.add_handler(CallbackQueryHandler(on_button))
     return app

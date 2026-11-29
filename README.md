@@ -52,7 +52,9 @@ Sur macOS avec Python installé depuis python.org, si une erreur SSL « CERTIFIC
 apparaît au lancement du collecteur, exécuter une fois :
 `"/Library/Frameworks/Python.framework/Versions/3.12/bin/Install Certificates.command"`
 
-Dans Telegram : `/start` puis `/help`, `/panel`, `/status`, `/stats`, `/rules`, `/alertdemo`.
+Dans Telegram : `/start` puis `/help`, `/panel`, `/status`, `/stats`, `/rules`, `/alertdemo`,
+`/progression` (compteurs de collecte : coins, franchissements du seuil de décision, migrés, trades,
+instantanés, trous, étiquettes/gems, alertes actives, dernier verdict).
 
 ### Redémarrage depuis Telegram (propriétaire uniquement)
 
