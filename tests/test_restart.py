@@ -157,9 +157,9 @@ class TestRestartCollect(unittest.TestCase):
                 time.sleep(0.1)
             self.assertIn("ok", content)
 
-    def test_no_relaunch_when_lock_never_released(self):
+    def test_no_relaunch_when_lock_held_by_live_process(self):
         with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "memebot.lock").touch()
+            (Path(tmp) / "memebot.lock").write_text(str(os.getpid()))  # verrou tenu par un vivant
             ok = restart.restart_collect(tmp, cmd=["/bin/sh", "-c", "echo ok"],
                                          log_name="c.log", timeout_s=0.3)
             self.assertFalse(ok)
