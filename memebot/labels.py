@@ -19,16 +19,23 @@ def simulate_entry(prices, t_decision: float, *, delay_s: float, ticket_usd: flo
                    loss_pct: float, window_s: float):
     """Simule une entrée `delay_s` après la décision sur la série de prix (ts, prix_usd).
 
-    Gagnant (« gem ») si le prix atteint +win_pct avant de tomber à loss_pct,
-    dans une fenêtre de window_s. Le ticket subit le slippage et les frais à chaque jambe.
-    Retourne None si aucune donnée de prix n'existe après l'entrée simulée.
+    Prix d'entrée = dernier prix connu à la décision (t_decision). Gagnant (« gem ») si le
+    prix atteint +win_pct avant de tomber à loss_pct, dans une fenêtre de window_s après
+    l'entrée. Le ticket subit le slippage et les frais à chaque jambe.
+    Retourne None si aucune donnée de prix n'existe dans la fenêtre.
     """
     prices = sorted(prices)
     t_entry = t_decision + delay_s
-    entry = next((p for p in prices if p[0] >= t_entry), None)
-    if entry is None:
-        return None
-    _, p0 = entry
+    # prix d'entrée : dernier prix connu à l'instant de la décision (l'achat a lieu
+    # delay_s plus tard, à un prix proche) ; sinon premier prix après t_entry
+    before = [p for p in prices if p[0] <= t_decision]
+    if before:
+        p0 = before[-1][1]
+    else:
+        entry = next((p for p in prices if p[0] >= t_entry), None)
+        if entry is None:
+            return None
+        p0 = entry[1]
     if p0 <= 0:
         return None
     effective_price = p0 * (1.0 + slippage_pct / 100.0)

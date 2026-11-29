@@ -23,6 +23,9 @@ Sources gratuites ──► Collecteur ──► SQLite + journal brut rejouable
 ```
 
 - `memebot/bonding.py` : math de la bonding curve (parse, market cap, achat simulé à produit constant)
+- `memebot/txparse.py` : parsing des transactions pump.fun (buy/sell, bundle) pour alimenter les signaux
+- Poll batché : `getMultipleAccounts` (100 bonding curves/appel) + trades lus en round-robin
+  via `getSignaturesForAddress` / `getTransaction`
 - `memebot/tracker.py` : franchissements de seuils (12k/15k/20k $) et instantanés (+1, +2, +5, +10, +30 min)
 - `memebot/labels.py` : étiquette « pépite » — entrée simulée 40 s après la décision, ticket 47,50 $, 10 % de slippage, 1,25 % de frais par jambe ; gagnant si +100 % avant −50 % en 1 h
 - `memebot/signals.py` : signaux calculés à l'instant de décision uniquement (aucune donnée future)

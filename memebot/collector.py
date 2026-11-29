@@ -8,7 +8,7 @@ import os
 import time
 from pathlib import Path
 
-from . import alerter, bonding, db, watch
+from . import alerter, bonding, db, txparse, watch
 from .paper_guard import assert_paper_mode
 from .tracker import CoinTracker, GapDetector
 
@@ -83,6 +83,7 @@ class Collector:
         self.coingecko = coingecko
         self.trackers: dict = {}
         self.gap_detector = GapDetector(settings.gap_threshold_s)
+        self._trade_cycle = 0
         self._sol_price = None
         self._sol_price_ts = 0.0
         self._stop = Path(settings.stop_file)
@@ -141,8 +142,8 @@ class Collector:
         db.mark_migrated(self.conn, mint, event.get("timestamp") or time.time())
         self.journal.append({"type": "migration", "mint": mint, "event": event})
 
-    def poll_coin(self, mint: str, ts: float, dex_fallback: bool = False) -> None:
-        raw = self.rpc.get_bonding_curve(mint)
+    def process_coin(self, mint: str, ts: float, raw, dex_fallback: bool = False) -> None:
+        """Traite un coin à partir de ses données brutes (déjà fetchées en batch)."""
         if raw is None:
             # compte bonding curve absent (coin migré ou hors pump.fun) : repli DexScreener
             if not dex_fallback:
@@ -302,20 +303,71 @@ class Collector:
             ).fetchall()
             if r[0] not in tracked
         ]
-        for mint in tracked:
+        # batch RPC : getMultipleAccounts (100 comptes/appel) au lieu d'un appel par coin
+        mints = sorted(tracked | set(watch_only))
+        curves = {}
+        for i in range(0, len(mints), 100):
+            chunk = mints[i : i + 100]
             try:
-                self.poll_coin(mint, ts)
-            except Exception as exc:  # un coin en erreur ne bloque pas les autres
-                self.journal.append({"type": "poll_error", "mint": mint, "error": str(exc), "ts": ts})
-        for mint in watch_only:  # mints suivis uniquement via /alerte (peuvent être hors pump.fun)
-            try:
-                self.poll_coin(mint, ts, dex_fallback=True)
+                curves.update(self.rpc.get_bonding_curves(chunk))
             except Exception as exc:
+                self.journal.append({"type": "rpc_batch_error", "error": str(exc), "ts": ts})
+        watch_set = set(watch_only)
+        for mint in mints:
+            try:
+                self.process_coin(mint, ts, curves.get(mint), dex_fallback=mint in watch_set)
+            except Exception as exc:  # un coin en erreur ne bloque pas les autres
                 self.journal.append({"type": "poll_error", "mint": mint, "error": str(exc), "ts": ts})
         try:
             self.poll_post_migration(ts)
         except Exception as exc:
             self.journal.append({"type": "post_migration_error", "error": str(exc), "ts": ts})
+        self._poll_trades(ts)
+
+    TRADE_COINS_PER_CYCLE = 25
+    TRADE_SIG_LIMIT = 10
+    TRADE_TX_PER_COIN = 5
+
+    def _poll_trades(self, ts: float) -> None:
+        """Lecture des trades on-chain (round-robin sur les coins actifs, signatures récentes)."""
+        rows = self.conn.execute(
+            "SELECT mint, creator FROM coins WHERE status='active' ORDER BY created_at"
+        ).fetchall()
+        if not rows:
+            return
+        start = self._trade_cycle % len(rows)
+        self._trade_cycle += 1
+        subset = (rows[start:] + rows[:start])[: self.TRADE_COINS_PER_CYCLE]
+        for mint, creator in subset:
+            try:
+                sigs = self.rpc.recent_signatures(mint, limit=self.TRADE_SIG_LIMIT)
+            except Exception as exc:
+                self.journal.append({"type": "trade_poll_error", "mint": mint, "error": str(exc), "ts": ts})
+                continue
+            new_sigs = [
+                s for s in sigs
+                if not self.conn.execute(
+                    "SELECT 1 FROM trades WHERE signature=? AND mint=?", (s, mint)
+                ).fetchone()
+            ]
+            count = 0
+            for sig in new_sigs[: self.TRADE_TX_PER_COIN]:
+                try:
+                    tx = self.rpc.get_transaction(sig)
+                except Exception:
+                    continue
+                if not tx:
+                    continue
+                for t in txparse.parse_trade_tx(tx):
+                    if db.insert_trade(
+                        self.conn, signature=sig, mint=mint, ts=tx.get("blockTime") or ts,
+                        side=t["side"], sol_amount=t["sol_amount"], token_amount=t["token_amount"],
+                        trader=t["trader"], is_creator=int(t["trader"] == creator),
+                        is_bundle=int(t["is_bundle"]),
+                    ):
+                        count += 1
+            if count:
+                self.journal.append({"type": "trades", "mint": mint, "count": count, "ts": ts})
 
     async def _ws_loop(self) -> None:
         backoff = 1.0

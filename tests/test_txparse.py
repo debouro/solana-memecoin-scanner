@@ -1,0 +1,79 @@
+import struct
+import unittest
+
+from memebot import txparse
+
+
+def make_tx(instructions, pre=10**9, post=10**9 - 500_005_000, keys=("Trader111",)):
+    return {
+        "blockTime": 1700000000,
+        "meta": {
+            "preBalances": [pre] + [0] * 5,
+            "postBalances": [post] + [0] * 5,
+            "innerInstructions": [],
+        },
+        "transaction": {
+            "message": {
+                "accountKeys": list(keys) + ["Other"] * 5,
+                "instructions": instructions,
+            }
+        },
+    }
+
+
+def pump_ix(disc, a, b):
+    return {"programId": txparse.PUMPFUN_PROGRAM_ID,
+            "data": txparse.b58encode(disc + struct.pack("<QQ", a, b))}
+
+
+class TestB58(unittest.TestCase):
+    def test_roundtrip(self):
+        for raw in (b"", b"\x00", b"\x00\x00abc", bytes(range(1, 40)), b"hello world"):
+            self.assertEqual(txparse.b58decode(txparse.b58encode(raw)), raw)
+
+
+class TestParseTradeTx(unittest.TestCase):
+    def test_buy(self):
+        tx = make_tx([pump_ix(txparse.BUY_DISCRIMINATOR, 1_000_000_000, 500_000_000)])
+        trades = txparse.parse_trade_tx(tx)
+        self.assertEqual(len(trades), 1)
+        t = trades[0]
+        self.assertEqual(t["side"], "buy")
+        self.assertAlmostEqual(t["sol_amount"], 0.5, places=9)
+        self.assertEqual(t["token_amount"], 1000.0)
+        self.assertEqual(t["trader"], "Trader111")
+        self.assertFalse(t["is_bundle"])
+
+    def test_sell_uses_balance_delta(self):
+        # le trader reçoit du SOL : post > pre -> vente
+        tx = make_tx([pump_ix(txparse.SELL_DISCRIMINATOR, 2_000_000_000, 0)],
+                     pre=10**9, post=10**9 + 300_000_000)
+        trades = txparse.parse_trade_tx(tx)
+        self.assertEqual(trades[0]["side"], "sell")
+        self.assertAlmostEqual(trades[0]["sol_amount"], 0.3, places=9)
+
+    def test_bundle_when_multiple_pump_instructions(self):
+        tx = make_tx([
+            pump_ix(txparse.BUY_DISCRIMINATOR, 1_000_000, 100_000_000),
+            pump_ix(txparse.BUY_DISCRIMINATOR, 2_000_000, 200_000_000),
+        ])
+        trades = txparse.parse_trade_tx(tx)
+        self.assertEqual(len(trades), 2)
+        self.assertTrue(all(t["is_bundle"] for t in trades))
+
+    def test_non_pump_tx_returns_empty(self):
+        tx = make_tx([{"programId": "11111111111111111111111111111111", "data": txparse.b58encode(b"xx")}])
+        self.assertEqual(txparse.parse_trade_tx(tx), [])
+
+    def test_inner_instructions_counted(self):
+        tx = make_tx([], pre=10**9, post=10**9 - 100_000_000)
+        tx["meta"]["innerInstructions"] = [
+            {"index": 0, "instructions": [pump_ix(txparse.BUY_DISCRIMINATOR, 500_000, 100_000_000)]}
+        ]
+        trades = txparse.parse_trade_tx(tx)
+        self.assertEqual(len(trades), 1)
+        self.assertEqual(trades[0]["side"], "buy")
+
+
+if __name__ == "__main__":
+    unittest.main()

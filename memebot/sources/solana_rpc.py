@@ -41,3 +41,19 @@ class SolanaRpcSource:
         addr = self.bonding_curve_address(mint)
         result = self._post("getSignaturesForAddress", [addr, {"limit": limit}])
         return [s["signature"] for s in result]
+
+    def get_transaction(self, signature: str):
+        return self._post("getTransaction", [signature, {"encoding": "json", "maxSupportedTransactionVersion": 0}])
+
+    def get_bonding_curves(self, mints: list, chunk: int = 100) -> dict:
+        """Batch : {mint: bytes | None} via getMultipleAccounts (100 comptes max par appel)."""
+        out = {}
+        for i in range(0, len(mints), chunk):
+            part = mints[i : i + chunk]
+            addr_to_mint = {self.bonding_curve_address(m): m for m in part}
+            addrs = list(addr_to_mint)
+            result = self._post("getMultipleAccounts", [addrs, {"encoding": "base64"}])
+            for addr, acc in zip(addrs, result.get("value", [])):
+                mint = addr_to_mint.get(addr)
+                out[mint] = base64.b64decode(acc["data"][0]) if acc else None
+        return out
