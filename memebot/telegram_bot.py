@@ -280,6 +280,7 @@ def build_application(settings, conn):
             await update.message.reply_text("Usage : /stop collecteur  |  /stop bot")
             return
         if args[0] == "collecteur":
+            set_meta(conn, "last_stop_collecteur", round(time.time(), 3))
             ok = await asyncio.to_thread(restart_mod.stop_collect, restart_mod.PROJECT_DIR, settings.stop_file)
             await update.message.reply_text(
                 "✅ Collecteur arrêté proprement (fichier STOP)."
@@ -334,7 +335,31 @@ def build_application(settings, conn):
                     # python-telegram-bot sans l'extra [job-queue] : confirmation immédiate
                     await confirm_collect(app.bot, raw)
 
+    async def watchdog(context: ContextTypes.DEFAULT_TYPE):
+        """Chien de garde (toutes les 60 s) : alerte si le collecteur est arrêté sans
+        /maj, /restart ou /stop récent. Une seule alerte tant qu'il reste arrêté."""
+        from .db import get_meta, set_meta
+        from .restart import collecteur_state
+
+        state = collecteur_state(conn, restart_mod.PROJECT_DIR)
+        owner = get_meta(conn, "owner_chat_id")
+        if not owner:
+            return
+        if state == "running":
+            if get_meta(conn, "collecteur_down_notified"):
+                set_meta(conn, "collecteur_down_notified", None)
+                await context.bot.send_message(int(owner), "✅ Collecteur de nouveau actif (verrou présent).")
+        elif state == "down" and not get_meta(conn, "collecteur_down_notified"):
+            set_meta(conn, "collecteur_down_notified", round(time.time(), 3))
+            await context.bot.send_message(
+                int(owner),
+                "⚠️ Le collecteur s'est arrêté tout seul (aucun /maj, /restart collecteur ni /stop récent).\n"
+                "Consulte collect.log — relance avec /restart collecteur.",
+            )
+
     app.post_init = _on_startup
+    if app.job_queue is not None:
+        app.job_queue.run_repeating(watchdog, interval=60, first=10)
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_cmd))

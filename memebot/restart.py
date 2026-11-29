@@ -108,6 +108,29 @@ def restart_collect(project_dir, stop_file="STOP", lock_file="memebot.lock", env
     return True
 
 
+def collecteur_state(conn, project_dir, now=None, grace_s=120.0, lock_file="memebot.lock") -> str:
+    """État du collecteur vu par le chien de garde : 'running', 'restarting' ou 'down'.
+
+    - 'running' : le verrou memebot.lock est présent.
+    - 'restarting' : pas de verrou mais un /restart, /maj ou /stop récent (< grace_s) — on attend.
+    - 'down' : pas de verrou et aucun arrêt/redémarrage volontaire récent -> arrêt inattendu.
+    """
+    from . import db
+
+    now = time.time() if now is None else now
+    if (Path(project_dir) / lock_file).exists():
+        return "running"
+    for key in ("last_restart_collecteur", "last_stop_collecteur"):
+        raw = db.get_meta(conn, key)
+        if raw:
+            try:
+                if now - float(raw) <= grace_s:
+                    return "restarting"
+            except (TypeError, ValueError):
+                pass
+    return "down"
+
+
 def stop_collect(project_dir, stop_file="STOP", lock_file="memebot.lock", timeout_s=30.0) -> bool:
     """Arrêt propre du collecteur via le fichier STOP. True si le verrou a été libéré."""
     stop_path, lock_path = plan_collect_restart(project_dir, stop_file, lock_file)

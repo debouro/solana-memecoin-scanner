@@ -86,6 +86,13 @@ Chaque alerte ne se déclenche qu'une fois ; plusieurs seuils par coin sont poss
 surveille automatiquement les mints ayant une alerte active — via la bonding curve pour un coin
 pump.fun en cours, via DexScreener (marketCap) pour un coin déjà migré.
 
+### Chien de garde du collecteur
+
+Toutes les 60 s, le bot vérifie que le collecteur tourne (verrou `memebot.lock`). S'il s'est
+arrêté **sans** `/maj`, `/restart collecteur` ou `/stop collecteur` récent, tu reçois :
+`⚠️ Le collecteur s'est arrêté tout seul…` (une seule fois tant qu'il reste arrêté), puis
+`✅ Collecteur de nouveau actif` quand il repart.
+
 ### Mise à jour du code depuis Telegram : `/maj`
 
 `/maj` (propriétaire uniquement) fait tout d'un coup :

@@ -165,6 +165,33 @@ class TestRestartCollect(unittest.TestCase):
             self.assertFalse((Path(tmp) / "c.log").exists())  # rien n'a été lancé
 
 
+class TestCollecteurState(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.conn = db.connect(self.dir / "t.db")
+        self.now = 1_000_000.0
+
+    def tearDown(self):
+        self.conn.close()
+        self.tmp.cleanup()
+
+    def test_running_when_lock_present(self):
+        (self.dir / "memebot.lock").touch()
+        self.assertEqual(restart.collecteur_state(self.conn, self.dir, now=self.now), "running")
+
+    def test_down_without_lock_and_without_recent_meta(self):
+        self.assertEqual(restart.collecteur_state(self.conn, self.dir, now=self.now), "down")
+
+    def test_restarting_within_grace_after_restart_meta(self):
+        db.set_meta(self.conn, "last_restart_collecteur", self.now - 10)
+        self.assertEqual(restart.collecteur_state(self.conn, self.dir, now=self.now, grace_s=120), "restarting")
+
+    def test_down_when_meta_older_than_grace(self):
+        db.set_meta(self.conn, "last_stop_collecteur", self.now - 500)
+        self.assertEqual(restart.collecteur_state(self.conn, self.dir, now=self.now, grace_s=120), "down")
+
+
 class TestCertifiEnv(unittest.TestCase):
     def test_returns_dict_and_sets_ssl_cert_file_when_certifi_available(self):
         env = restart.certifi_env({})
