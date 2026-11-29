@@ -131,7 +131,11 @@ def build_application(settings, conn):
 
         ok, status = should_alert(conn, settings)
         if not ok:
-            await update.message.reply_text("Alertes verrouillées : le verdict n'est pas « confirmé ».")
+            await update.message.reply_text(
+                "Alertes verrouillées : verdict non « confirmé » et "
+                f"ALLOW_UNVALIDATED_ALERTS={int(bool(settings.allow_unvalidated_alerts))} "
+                "dans le bot en cours (redémarre le bot après une modif du .env : /restart bot)."
+            )
             return
         info = {
             "name": "DemoCoin", "symbol": "DEMO", "created_at": None, "age_s": 180,
