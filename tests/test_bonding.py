@@ -111,6 +111,22 @@ class TestBonding(unittest.TestCase):
         self.assertLess(with_slip, plain)
         self.assertGreater(with_slip, 0.0)
 
+    def test_curve_diag_supply_inconnue(self):
+        bc = bonding.parse_bonding_curve(make_account(self.vtr, self.vsr, self.rtr, 0, 999))
+        self.assertIn("supply=999", bonding.curve_diag(bc))
+
+    def test_curve_diag_produit_faux(self):
+        bc = bonding.parse_bonding_curve(
+            make_account(1_072_664_765_013_643, 159_695_752_586_648,
+                         792_764_765_013_643, 49_893_386_247, bonding.STANDARD_SUPPLY_RAW)
+        )
+        diag = bonding.curve_diag(bc)
+        self.assertIn("produit constant faux", diag)
+        self.assertIn("%", diag)
+
+    def test_curve_diag_standard(self):
+        self.assertNotIn("faux", bonding.curve_diag(self.bc))  # standard : pas de rejet à expliquer
+
     def test_price_usd_per_token(self):
         p = bonding.price_usd_per_token(self.bc, 100.0)
         expected = (self.vsr / self.vtr) * 1e6 / 1e9 * 100.0

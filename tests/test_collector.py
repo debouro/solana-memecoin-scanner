@@ -215,11 +215,27 @@ class TestBackfillCurveTypes(unittest.TestCase):
         self.assertEqual(out["standard"], 1)
         self.assertEqual(out["mayhem"], 1)
         self.assertEqual(out["sans_compte"], 1)
+        self.assertEqual(out["erreurs_rpc"], 0)
         get = lambda m: conn.execute("SELECT curve_type FROM coins WHERE mint=?", (m,)).fetchone()[0]
         self.assertEqual(get("Std"), "standard")
         self.assertEqual(get("May2"), "mayhem")
         self.assertIsNone(get("Gone"))       # jamais deviné
         self.assertEqual(get("Deja"), "standard")  # inchangé
+
+    def test_backfill_detail_unknown(self):
+        conn = sqlite3.connect(":memory:")
+        db.init_db(conn)
+        db.insert_coin(conn, "BadK", "B", "B", "C", 1.0)   # supply 1 Md mais produit faux
+        db.insert_coin(conn, "BadS", "S", "S", "C", 2.0)   # supply ni 1 Md ni 2 Md
+        db.insert_coin(conn, "Short", "H", "H", "C", 3.0)  # compte trop court
+        raw_badk = make_account(1_072_664_765_013_643, 159_695_752_586_648,
+                                792_764_765_013_643, 49_893_386_247, bonding.STANDARD_SUPPLY_RAW)
+        raw_bads = make_account(1_073_000_000_000_000, 30_000_000_000,
+                                1_000_000_000_000_000, 0, 999)
+        rpc = FakeRpcCurves({"BadK": raw_badk, "BadS": raw_bads, "Short": b"\x00" * 20})
+        out = backfill_curve_types(conn, rpc)
+        self.assertEqual(out["unknown"], 3)
+        self.assertEqual(out["unknown_detail"], {"supply_inconnue": 1, "produit_faux": 1, "parse_ko": 1})
 
 
 class FakeRpcPoll:

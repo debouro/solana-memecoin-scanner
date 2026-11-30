@@ -95,11 +95,14 @@ def main(argv=None) -> None:
         print(f"compte bonding curve: {'présent' if raw else 'ABSENT'}")
         if raw:
             from memebot import bonding
+            print(f"  len={len(raw)} head={raw[:8].hex()}")
             bc = bonding.parse_bonding_curve(raw)
             print(f"  vtr={bc.virtual_token_reserves} vsr={bc.virtual_sol_reserves} "
                   f"rtr={bc.real_token_reserves} rsr={bc.real_sol_reserves}")
             print(f"  supply={bc.token_total_supply} complete={bc.complete} "
                   f"type={bonding.classify_curve(bc)} standard_prouvee={bonding.is_standard_curve(bc)}")
+            if not bonding.is_standard_curve(bc):
+                print(f"  diag: {bonding.curve_diag(bc)}")
             mcap_sol, _ = bonding.market_cap(bc, None)
             print(f"  mcap calculee (SOL): {mcap_sol}")
         from .sources.coingecko import CoinGeckoSource
@@ -171,7 +174,31 @@ def main(argv=None) -> None:
         print(f"  standard : {stats['standard']} · mayhem : {stats['mayhem']} · "
               f"unknown : {stats['unknown']} · sans compte courbe : {stats['sans_compte']} · "
               f"erreurs RPC : {stats['erreurs_rpc']}")
+        d = stats["unknown_detail"]
+        print(f"  détail unknown : supply inconnue={d['supply_inconnue']} · "
+              f"produit constant faux={d['produit_faux']} · parse impossible={d['parse_ko']}")
         print("Les coins sans compte (migrés/fermés) restent non classés : jamais deviné.")
+        from memebot import bonding
+        for (mint,) in conn.execute(
+            "SELECT mint FROM coins WHERE curve_type='unknown' ORDER BY created_at LIMIT 5"
+        ).fetchall():
+            try:
+                raw = rpc.get_bonding_curve(mint)
+            except Exception as exc:
+                print(f"  {mint[:8]}… : erreur RPC ({exc})")
+                continue
+            if raw is None:
+                print(f"  {mint[:8]}… : pas de compte")
+                continue
+            try:
+                bc = bonding.parse_bonding_curve(raw)
+                print(f"  {mint[:8]}… : len={len(raw)} head={raw[:8].hex()} "
+                      f"vtr={bc.virtual_token_reserves} vsr={bc.virtual_sol_reserves} "
+                      f"rtr={bc.real_token_reserves} rsr={bc.real_sol_reserves} "
+                      f"supply={bc.token_total_supply} complete={bc.complete} "
+                      f"-> {bonding.curve_diag(bc)}")
+            except ValueError as exc:
+                print(f"  {mint[:8]}… : len={len(raw)} head={raw[:8].hex()} -> parse impossible ({exc})")
 
 
 if __name__ == "__main__":

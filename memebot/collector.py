@@ -108,7 +108,8 @@ def backfill_curve_types(conn, rpc) -> dict:
     errors = []
     curves = fetch_curves_robust(rpc, mints, on_error=errors.append)
     out = {"a_traiter": len(mints), "standard": 0, "mayhem": 0, "unknown": 0,
-           "sans_compte": 0, "erreurs_rpc": len(errors)}
+           "sans_compte": 0, "erreurs_rpc": len(errors),
+           "unknown_detail": {"supply_inconnue": 0, "produit_faux": 0, "parse_ko": 0}}
     for mint in mints:
         raw = curves.get(mint)
         if raw is None:
@@ -118,7 +119,16 @@ def backfill_curve_types(conn, rpc) -> dict:
             bc = bonding.parse_bonding_curve(raw)
         except ValueError:
             bc = None
-        ctype = bonding.classify_curve(bc) if bc is not None else "unknown"
+        if bc is None:
+            ctype = "unknown"
+            out["unknown_detail"]["parse_ko"] += 1
+        else:
+            ctype = bonding.classify_curve(bc)
+            if ctype == "unknown":
+                if bonding.curve_type(bc.token_total_supply) != "standard":
+                    out["unknown_detail"]["supply_inconnue"] += 1
+                else:
+                    out["unknown_detail"]["produit_faux"] += 1
         db.set_curve_type(conn, mint, ctype)
         out[ctype] += 1
     return out

@@ -70,6 +70,23 @@ def classify_curve(bc: BondingCurve) -> str:
     return t if t == "mayhem" else "unknown"
 
 
+def curve_diag(bc: BondingCurve) -> str:
+    """Pourquoi la courbe n'est pas standard prouvée (diagnostic lisible)."""
+    if is_standard_curve(bc):
+        return "standard prouvée"
+    if curve_type(bc.token_total_supply) != "standard":
+        return f"supply={bc.token_total_supply} (ni 1 Md ni 2 Md)"
+    if bc.virtual_token_reserves <= 0 or bc.virtual_sol_reserves <= 0:
+        return f"réserves virtuelles nulles (vtr={bc.virtual_token_reserves}, vsr={bc.virtual_sol_reserves})"
+    gap_t = bc.virtual_token_reserves - bc.real_token_reserves
+    gap_s = bc.virtual_sol_reserves - bc.real_sol_reserves
+    if gap_t <= 0 or gap_s <= 0:
+        return f"écarts virtuels négatifs (gap_t={gap_t}, gap_s={gap_s})"
+    k = bc.virtual_token_reserves * bc.virtual_sol_reserves
+    k0 = (bc.token_total_supply + gap_t) * gap_s
+    return f"produit constant faux de {abs(k - k0) / k * 100:.2f} % (gap_t={gap_t}, gap_s={gap_s})"
+
+
 def price_lamports_per_raw_token(bc: BondingCurve):
     """Prix d'un token brut en lamports (réserves virtuelles, produit constant)."""
     if bc.virtual_token_reserves <= 0:
