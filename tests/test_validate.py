@@ -26,11 +26,11 @@ class TestValidate(unittest.TestCase):
                         sol_amount=1.0, token_amount=1000.0, trader="T")
         db.add_gap(self.conn, mint=MINT_OK, start_ts=2000.0, end_ts=2060.0, kind="poll_gap")
         db.add_watch_alert(self.conn, 42, MINT_OK, 25000.0, 1000.0, direction="up")
-        rep = validate_db(self.conn, now=3000.0)
+        rep = validate_db(self.conn, now=10000.0)
         self.assertTrue(rep["ok"], rep["issues"])
         self.assertEqual(rep["stats"]["coins"], 1)
         self.assertEqual(rep["info"]["standard_ayant_franchi_12k"], 1)
-        self.assertEqual(rep["info"]["snapshots_derniere_heure"], 0)  # ts=1100, now=3000 -> hors 1h
+        self.assertEqual(rep["info"]["snapshots_derniere_heure"], 0)  # ts=1100, fenêtre = [6400, 10000]
         self.assertEqual(rep["info"]["snapshots_derniere_24h"], 1)
         self.assertIn("✅", format_report(rep))
         self.assertIn("instantanés dernière heure", format_report(rep))
