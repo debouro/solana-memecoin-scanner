@@ -44,6 +44,20 @@ class TestProgression(unittest.TestCase):
         self.assertIn("Ayant franchi 12k $", text)
         self.assertIn("insuffisant", text)
 
+    def test_crossed_decision_ne_compte_que_les_standard(self):
+        # un coin mayhem avec un snapshot mcap_12000 (mcap faussée avant le fix) ne doit pas compter
+        db.insert_coin(self.conn, "MStd", "A", "A", "C", 1.0, curve_type="standard")
+        db.insert_coin(self.conn, "MMay", "B", "B", "C", 2.0, curve_type="mayhem")
+        db.insert_coin(self.conn, "MNull", "C", "C", "C", 3.0)  # non classé
+        for m in ("MStd", "MMay", "MNull"):
+            db.insert_snapshot(self.conn, mint=m, ts=10.0, trigger="mcap_12000",
+                               mcap_usd=12000.0, price_usd=1.0, holders=None,
+                               top10_weight=None, creator_share=None)
+        stats = progress.progression(self.conn)
+        self.assertEqual(stats["crossed_decision"], 1)  # seul MStd
+        self.assertEqual(stats["non_standard"], 1)
+        self.assertEqual(stats["non_classes"], 1)
+
     def test_empty_db(self):
         stats = progress.progression(self.conn)
         self.assertEqual(stats["coins"], 0)

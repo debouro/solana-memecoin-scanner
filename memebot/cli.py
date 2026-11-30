@@ -1,6 +1,6 @@
 """Point d'entrée : python3 -m memebot.cli <commande>.
 
-Commandes : init-db, collect, bot, analyze, daily-check.
+Commandes : init-db, collect, bot, analyze, daily-check, test-rpc, classify.
 """
 
 import argparse
@@ -19,6 +19,7 @@ def main(argv=None) -> None:
     sub.add_parser("bot", help="lancer le panneau Telegram")
     sub.add_parser("analyze", help="analyse hors ligne : étiquettes, signaux, verdict")
     sub.add_parser("daily-check", help="rapport de santé de la collecte")
+    sub.add_parser("classify", help="reclasse le type de courbe des coins non classés (batch RPC, lecture seule)")
     p_test = sub.add_parser("test-rpc", help="diagnostic live : signatures + parsing d'une tx pour un mint")
     p_test.add_argument("mint")
     args = parser.parse_args(argv)
@@ -158,6 +159,18 @@ def main(argv=None) -> None:
 
         conn = db.connect(settings.database_path)
         print(format_report(daily_check(conn, settings.journal_dir, settings.database_path)))
+    elif args.cmd == "classify":
+        from . import db
+        from .collector import backfill_curve_types
+        from .sources.solana_rpc import SolanaRpcSource
+
+        conn = db.connect(settings.database_path)
+        rpc = SolanaRpcSource(settings.solana_rpc_urls, settings.pumpfun_program_id, settings.request_timeout_s)
+        stats = backfill_curve_types(conn, rpc)
+        print(f"Coins à reclasser : {stats['a_traiter']}")
+        print(f"  standard : {stats['standard']} · mayhem : {stats['mayhem']} · "
+              f"unknown : {stats['unknown']} · sans compte courbe : {stats['sans_compte']}")
+        print("Les coins sans compte (migrés/fermés) restent non classés : jamais deviné.")
 
 
 if __name__ == "__main__":

@@ -71,6 +71,39 @@ def route_event(event: dict):
     return None
 
 
+def backfill_curve_types(conn, rpc, batch: int = 100) -> dict:
+    """Reclasse les coins dont le type de courbe est inconnu (collectés avant la preuve « standard »).
+
+    Les comptes absents (courbe fermée, ex. migré) restent non classés : jamais deviné.
+    """
+    mints = [
+        r[0]
+        for r in conn.execute(
+            "SELECT mint FROM coins WHERE curve_type IS NULL OR curve_type='unknown'"
+        ).fetchall()
+    ]
+    out = {"a_traiter": len(mints), "standard": 0, "mayhem": 0, "unknown": 0, "sans_compte": 0}
+    for i in range(0, len(mints), batch):
+        chunk = mints[i : i + batch]
+        try:
+            curves = rpc.get_bonding_curves(chunk)
+        except Exception:
+            curves = {}
+        for mint in chunk:
+            raw = curves.get(mint)
+            if raw is None:
+                out["sans_compte"] += 1
+                continue
+            try:
+                bc = bonding.parse_bonding_curve(raw)
+            except ValueError:
+                bc = None
+            ctype = bonding.classify_curve(bc) if bc is not None else "unknown"
+            db.set_curve_type(conn, mint, ctype)
+            out[ctype] += 1
+    return out
+
+
 class Collector:
     def __init__(self, settings, conn, journal, pumpportal, rpc, dexscreener, coingecko):
         assert_paper_mode(settings)

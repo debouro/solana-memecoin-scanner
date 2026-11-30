@@ -4,7 +4,7 @@ import unittest
 from types import SimpleNamespace
 
 from memebot import bonding, db
-from memebot.collector import Collector, next_backoff, route_event
+from memebot.collector import Collector, backfill_curve_types, next_backoff, route_event
 
 
 def make_account(vtr, vsr, rtr, rsr, supply, complete=0):
@@ -164,6 +164,39 @@ class TestProcessCoinCurveFallback(unittest.TestCase):
         self.assertEqual([e for e in journal.events if e.get("type") == "curve_mcap_fallback_dex" and e["mcap_usd"] is not None], [])
         row = conn.execute("SELECT mcap_usd FROM snapshots WHERE mint=?", (mint,)).fetchone()
         self.assertIsNone(row)
+
+
+class FakeRpcCurves:
+    def __init__(self, data):
+        self.data = data
+
+    def get_bonding_curves(self, mints):
+        return {m: self.data.get(m) for m in mints}
+
+
+class TestBackfillCurveTypes(unittest.TestCase):
+    def test_backfill_reclasse_uniquement_les_non_classes(self):
+        conn = sqlite3.connect(":memory:")
+        db.init_db(conn)
+        db.insert_coin(conn, "Std", "S", "S", "C", 1.0)                          # NULL -> à reclasser
+        db.insert_coin(conn, "May2", "M2", "M2", "C", 2.0)                       # NULL -> à reclasser
+        db.insert_coin(conn, "Gone", "G", "G", "C", 3.0)                         # NULL, compte absent
+        db.insert_coin(conn, "Deja", "D", "D", "C", 4.0, curve_type="standard")  # déjà classé : ignoré
+        raw_std = make_account(1_073_000_000_000_000, 30_000_000_000,
+                               1_000_000_000_000_000, 0, bonding.STANDARD_SUPPLY_RAW)
+        raw_may = make_account(2_146_000_000_000_000, 30_000_000_000,
+                               2_000_000_000_000_000, 0, bonding.MAYHEM_SUPPLY_RAW)
+        rpc = FakeRpcCurves({"Std": raw_std, "May2": raw_may, "Gone": None})
+        out = backfill_curve_types(conn, rpc)
+        self.assertEqual(out["a_traiter"], 3)
+        self.assertEqual(out["standard"], 1)
+        self.assertEqual(out["mayhem"], 1)
+        self.assertEqual(out["sans_compte"], 1)
+        get = lambda m: conn.execute("SELECT curve_type FROM coins WHERE mint=?", (m,)).fetchone()[0]
+        self.assertEqual(get("Std"), "standard")
+        self.assertEqual(get("May2"), "mayhem")
+        self.assertIsNone(get("Gone"))       # jamais deviné
+        self.assertEqual(get("Deja"), "standard")  # inchangé
 
 
 if __name__ == "__main__":
