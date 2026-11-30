@@ -26,6 +26,7 @@ HELP_TEXT = (
     "/maj - git pull + redémarre collecteur et bot (propriétaire uniquement)\n"
     "/alerte <mint> - notification de seuil de marketcap (saisie au clavier, hausse 📈 ou baisse 📉)\n"
     "/alertes - liste tes alertes de seuil personnalisées\n"
+    "/fiche <mint> - fiche détaillée d'un coin (données collectées + lecture live)\n"
     "/progression - compteurs de la collecte (coins, 12k$, trades, verdict…)"
 )
 
@@ -293,6 +294,31 @@ def build_application(settings, conn):
             lines.append(f"#{r['id']} · {arrow} <code>{r['mint'][:12]}…</code> · seuil {fmt_usd(r['threshold_usd'])} · {state}")
         await update.message.reply_text("\n".join(lines), parse_mode="HTML")
 
+    async def fiche_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """/fiche <mint> — fiche détaillée d'un coin : données collectées + marketcap live."""
+        if not is_owner(update):
+            return
+        args = context.args or []
+        if not args:
+            await update.message.reply_text("Usage : /fiche <mint>")
+            return
+        mint = args[0].strip()
+        from .fiche import build_fiche
+        from .price import current_market_cap_usd_with_source
+        from .sources.coingecko import CoinGeckoSource
+        from .sources.dexscreener import DexScreenerSource
+        from .sources.solana_rpc import SolanaRpcSource
+
+        rpc = SolanaRpcSource(settings.solana_rpc_urls, settings.pumpfun_program_id, settings.request_timeout_s)
+        dexscreener = DexScreenerSource(settings.dexscreener_base_url, settings.request_timeout_s, settings.dexscreener_max_addresses)
+        coingecko = CoinGeckoSource(settings.coingecko_base_url, settings.request_timeout_s)
+        mcap_now, mcap_source = await asyncio.to_thread(
+            current_market_cap_usd_with_source, mint, rpc, dexscreener, coingecko
+        )
+        text, buttons = build_fiche(conn, mint, mcap_now=mcap_now, mcap_source=mcap_source)
+        from .notify import send_telegram_message
+        send_telegram_message(settings.telegram_bot_token, update.effective_chat.id, text, buttons)
+
     async def stop_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         """/stop collecteur|bot — réservé au propriétaire. Le collecteur s'arrête via STOP ;
         le bot s'éteint après avoir répondu (relançable avec /restart bot ou /maj)."""
@@ -396,6 +422,7 @@ def build_application(settings, conn):
     app.add_handler(CommandHandler("maj", maj))
     app.add_handler(CommandHandler("alerte", alerte_cmd))
     app.add_handler(CommandHandler("alertes", alertes_cmd))
+    app.add_handler(CommandHandler("fiche", fiche_cmd))
     app.add_handler(CommandHandler("progression", progression_cmd))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.add_handler(CallbackQueryHandler(on_button))

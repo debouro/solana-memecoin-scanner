@@ -64,6 +64,21 @@ class TestCurrentMarketCap(unittest.TestCase):
         mcap = price.current_market_cap_usd("M", rpc, FakeDex(3260.0), FakeGecko(100.0))
         self.assertEqual(mcap, 3260.0)
 
+    def test_with_source_curve_standard(self):
+        vtr = 1_073_000_000_000_000
+        vsr = 30_000_000_000
+        rpc = FakeRpc(make_account(vtr, vsr, bonding.STANDARD_SUPPLY_RAW))
+        mcap, src = price.current_market_cap_usd_with_source("M", rpc, FakeDex(None), FakeGecko(100.0))
+        self.assertEqual(src, "courbe standard")
+        expected = vsr / vtr * bonding.STANDARD_SUPPLY_RAW / 1e9 * 100.0
+        self.assertAlmostEqual(mcap, expected, places=3)
+
+    def test_with_source_dexscreener_when_curve_not_standard(self):
+        raw = struct.pack("<8s5QB", b"\x00" * 8, 1_072_664_765_013_643, 159_695_752_586_648,
+                          792_764_765_013_643, 49_893_386_247, bonding.STANDARD_SUPPLY_RAW, 0)
+        mcap, src = price.current_market_cap_usd_with_source("M", FakeRpc(raw), FakeDex(3260.0), FakeGecko(100.0))
+        self.assertEqual((mcap, src), (3260.0, "dexscreener"))
+
     def test_none_when_everything_fails(self):
         class BadRpc:
             def get_bonding_curve(self, mint):
