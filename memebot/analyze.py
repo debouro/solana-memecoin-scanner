@@ -29,13 +29,17 @@ def price_series_for(conn, mint):
 def run_labels(conn, settings) -> int:
     n = 0
     threshold = settings.mcap_thresholds_usd[0]
-    for mint, curve_type in conn.execute("SELECT mint, curve_type FROM coins").fetchall():
+    for mint, curve_type, created_at in conn.execute(
+        "SELECT mint, curve_type, created_at FROM coins"
+    ).fetchall():
         if curve_type != "standard":
             continue  # mayhem / hors SOL / inconnu : enregistrés, mais exclus de l'analyse
         t_dec = decision_time(conn, mint, threshold)
         series = price_series_for(conn, mint)
         if t_dec is None or not series:
             continue
+        if db.gap_overlaps(conn, mint, created_at or 0.0, t_dec + settings.label_window_s):
+            continue  # trou dans la fenêtre (création -> fin de la fenêtre d'étiquette) : exclu, jamais de label douteux
         res = labels.simulate_entry(
             series, t_dec,
             delay_s=settings.entry_delay_s,
@@ -67,6 +71,8 @@ def run_signals(conn, settings) -> int:
         if t_dec is None:
             continue
         created = conn.execute("SELECT created_at FROM coins WHERE mint=?", (mint,)).fetchone()
+        if db.gap_overlaps(conn, mint, created[0] if created else 0.0, t_dec):
+            continue  # trou avant la décision : signaux non fiables, coin exclu
         trades = [
             {"ts": ts, "side": side, "sol_amount": sol, "trader": trader,
              "is_creator": bool(ic), "is_bundle": bool(ib)}

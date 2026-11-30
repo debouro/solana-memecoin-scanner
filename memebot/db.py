@@ -166,6 +166,15 @@ def insert_snapshot(conn, *, mint, ts, trigger, mcap_usd, price_usd, holders, to
     conn.commit()
 
 
+def gap_overlaps(conn, mint, start_ts, end_ts) -> bool:
+    """True si un trou enregistré chevauche la fenêtre [start_ts, end_ts] pour ce coin."""
+    row = conn.execute(
+        "SELECT 1 FROM gaps WHERE mint=? AND start_ts < ? AND end_ts > ? LIMIT 1",
+        (mint, end_ts, start_ts),
+    ).fetchone()
+    return row is not None
+
+
 def add_gap(conn, *, mint, start_ts, end_ts, kind) -> None:
     conn.execute(
         "INSERT INTO gaps(mint, start_ts, end_ts, kind) VALUES (?, ?, ?, ?)",

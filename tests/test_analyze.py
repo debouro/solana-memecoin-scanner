@@ -70,6 +70,28 @@ class TestAnalyzePipeline(unittest.TestCase):
         self.assertEqual(analyze.run_labels(self.conn, self.settings), 0)
         self.assertEqual(analyze.run_signals(self.conn, self.settings), 0)
 
+    def test_gapped_coin_excluded_from_labels_and_signals(self):
+        # un trou pendant la fenêtre d'étiquette -> aucune étiquette (règle PDF : l'analyse exclut)
+        db.insert_coin(self.conn, "MintG", "G", "G", "C", 900.0, curve_type="standard")
+        db.insert_snapshot(self.conn, mint="MintG", ts=1000.0, trigger="mcap_12000",
+                           mcap_usd=12000.0, price_usd=1.0, holders=None,
+                           top10_weight=None, creator_share=None)
+        db.insert_post_migration_price(self.conn, mint="MintG", ts=1100.0, offset_label="+60s",
+                                        price_usd=2.5, liquidity_usd=None, volume_usd=None)
+        db.add_gap(self.conn, mint="MintG", start_ts=950.0, end_ts=1120.0, kind="poll_gap")
+        self.assertEqual(analyze.run_labels(self.conn, self.settings), 0)
+        self.assertEqual(analyze.run_signals(self.conn, self.settings), 0)
+
+    def test_gap_after_label_window_keeps_coin(self):
+        db.insert_coin(self.conn, "MintH", "H", "H", "C", 900.0, curve_type="standard")
+        db.insert_snapshot(self.conn, mint="MintH", ts=1000.0, trigger="mcap_12000",
+                           mcap_usd=12000.0, price_usd=1.0, holders=None,
+                           top10_weight=None, creator_share=None)
+        db.insert_post_migration_price(self.conn, mint="MintH", ts=1100.0, offset_label="+60s",
+                                        price_usd=2.5, liquidity_usd=None, volume_usd=None)
+        db.add_gap(self.conn, mint="MintH", start_ts=850.0, end_ts=880.0, kind="poll_gap")  # avant la création
+        self.assertEqual(analyze.run_labels(self.conn, self.settings), 1)
+
     def test_unclassified_coins_excluded_too(self):
         # curve_type NULL (courbe jamais lue) : exclus de l'analyse, seul 'standard' prouvé passe
         db.insert_coin(self.conn, "MintU", "Unk", "UNK", "C", 900.0)
