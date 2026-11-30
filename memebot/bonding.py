@@ -7,8 +7,6 @@ LAMPORTS_PER_SOL = 1_000_000_000
 RAW_PER_WHOLE_TOKEN = 1_000_000  # 6 décimales
 STANDARD_SUPPLY_RAW = 1_000_000_000_000_000  # 1 milliard de tokens
 MAYHEM_SUPPLY_RAW = 2_000_000_000_000_000    # 2 milliards (mode « mayhem »)
-STANDARD_VIRTUAL_TOKEN_GAP = 73_000_000_000_000    # vtr - rtr, constant sur une courbe standard
-STANDARD_VIRTUAL_SOL_LAMPORTS = 30_000_000_000     # vsr - rsr (30 SOL), idem
 
 _DISCRIMINATOR_LEN = 8
 
@@ -40,17 +38,28 @@ def curve_type(token_total_supply: int) -> str:
 
 
 def is_standard_curve(bc: BondingCurve) -> bool:
-    """True seulement si la courbe standard est prouvée : offre 1 Md ET écarts virtuels exacts.
+    """True si la courbe est standard prouvée : offre 1 Md ET produit constant respecté.
 
-    Sur une vraie courbe pump.fun standard, vtr - rtr vaut toujours 73e12 et vsr - rsr 30 SOL.
-    En mode mayhem un agent déplace la réserve de SOL (et offre = 2 Md) ; hors SOL idem :
-    sans preuve de cotation en SOL, la market cap reste vide — jamais devinée.
+    Sur une vraie courbe à produit constant, les écarts virtuels (vtr-rtr, vsr-rsr) sont des
+    constantes, donc vtr*vsr == (supply + vtr - rtr) * (vsr - rsr) à l'arrondi près (tolérance
+    0,01 %). En mayhem un agent déplace la réserve de SOL : le produit ne colle plus (cas réel
+    observé : écart de 16 %) -> non prouvé. Sans preuve de cotation en SOL, la mcap reste vide.
     """
-    return (
-        curve_type(bc.token_total_supply) == "standard"
-        and bc.virtual_token_reserves - bc.real_token_reserves == STANDARD_VIRTUAL_TOKEN_GAP
-        and bc.virtual_sol_reserves - bc.real_sol_reserves == STANDARD_VIRTUAL_SOL_LAMPORTS
-    )
+    if curve_type(bc.token_total_supply) != "standard":
+        return False
+    if bc.virtual_token_reserves <= 0 or bc.virtual_sol_reserves <= 0:
+        return False
+    if bc.virtual_token_reserves < bc.real_token_reserves:
+        return False
+    if bc.virtual_sol_reserves < bc.real_sol_reserves:
+        return False
+    gap_tokens = bc.virtual_token_reserves - bc.real_token_reserves
+    gap_sol = bc.virtual_sol_reserves - bc.real_sol_reserves
+    if gap_sol <= 0:
+        return False
+    k = bc.virtual_token_reserves * bc.virtual_sol_reserves
+    k0 = (bc.token_total_supply + gap_tokens) * gap_sol
+    return abs(k - k0) <= 1e-4 * k
 
 
 def classify_curve(bc: BondingCurve) -> str:

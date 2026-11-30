@@ -96,7 +96,7 @@ class TestProcessCoinCurveFallback(unittest.TestCase):
         alert_id = db.add_watch_alert(conn, 42, mint, 10000.0, 1000.0, direction="up")
         # vtr absurde -> mcap courbe illisible (mcap_sol >> vsr)
         raw = make_account(3_300_000_000_000, 30_000_000_000, 0, 0, bonding.STANDARD_SUPPLY_RAW)
-        col.process_coin(mint, 2000.0, raw)
+        col.process_coin(mint, 2000.0, raw, dex_fallback=True)  # mint avec alerte /alerte active
         fallback = [e for e in journal.events if e.get("type") == "curve_mcap_fallback_dex"]
         self.assertEqual(len(fallback), 1)
         self.assertEqual(fallback[0]["mcap_usd"], 11000.0)
@@ -111,7 +111,7 @@ class TestProcessCoinCurveFallback(unittest.TestCase):
         col, conn, journal = make_collector(dex)
         db.insert_coin(conn, mint, "Coin", "CN", "creator2", 1000.0)
         raw = make_account(3_300_000_000_000, 30_000_000_000, 0, 0, bonding.STANDARD_SUPPLY_RAW)
-        col.process_coin(mint, 2000.0, raw)
+        col.process_coin(mint, 2000.0, raw, dex_fallback=True)
         row = conn.execute(
             "SELECT trigger, mcap_usd FROM snapshots WHERE mint=?", (mint,)
         ).fetchone()
@@ -143,7 +143,7 @@ class TestProcessCoinCurveFallback(unittest.TestCase):
         db.insert_coin(conn, mint, "Pork Pork", "PORK", "creator4", 1000.0)
         raw = make_account(1_072_664_765_013_643, 159_695_752_586_648,
                            792_764_765_013_643, 49_893_386_247, bonding.STANDARD_SUPPLY_RAW)
-        col.process_coin(mint, 2000.0, raw)
+        col.process_coin(mint, 2000.0, raw, dex_fallback=True)
         ctype = conn.execute("SELECT curve_type FROM coins WHERE mint=?", (mint,)).fetchone()[0]
         self.assertEqual(ctype, "unknown")
         self.assertEqual(
@@ -158,12 +158,27 @@ class TestProcessCoinCurveFallback(unittest.TestCase):
         db.insert_coin(conn, mint, "May", "MAY", "creator5", 1000.0)
         raw = make_account(2_146_000_000_000_000, 30_000_000_000,
                            2_000_000_000_000_000, 0, bonding.MAYHEM_SUPPLY_RAW)
-        col.process_coin(mint, 2000.0, raw)
+        col.process_coin(mint, 2000.0, raw)  # pas d'alerte /alerte -> aucun appel DexScreener
         ctype = conn.execute("SELECT curve_type FROM coins WHERE mint=?", (mint,)).fetchone()[0]
         self.assertEqual(ctype, "mayhem")
-        self.assertEqual([e for e in journal.events if e.get("type") == "curve_mcap_fallback_dex" and e["mcap_usd"] is not None], [])
+        self.assertEqual(dex.calls, 0)
+        self.assertEqual([e for e in journal.events if e.get("type") == "curve_mcap_fallback_dex"], [])
         row = conn.execute("SELECT mcap_usd FROM snapshots WHERE mint=?", (mint,)).fetchone()
         self.assertIsNone(row)
+
+    def test_non_standard_without_watch_makes_no_dex_call(self):
+        # régression : le fallback DexScreener ne doit pas être appelé pour chaque coin non standard
+        mint = "mint6"
+        dex = FakeDex({mint: 11000.0})
+        col, conn, journal = make_collector(dex)
+        db.insert_coin(conn, mint, "Pork", "PRK", "creator6", 1000.0)
+        raw = make_account(1_072_664_765_013_643, 159_695_752_586_648,
+                           792_764_765_013_643, 49_893_386_247, bonding.STANDARD_SUPPLY_RAW)
+        col.process_coin(mint, 2000.0, raw, dex_fallback=False)
+        self.assertEqual(dex.calls, 0)
+        self.assertEqual([e for e in journal.events if e.get("type") == "curve_mcap_fallback_dex"], [])
+        ctype = conn.execute("SELECT curve_type FROM coins WHERE mint=?", (mint,)).fetchone()[0]
+        self.assertEqual(ctype, "unknown")
 
 
 class FakeRpcCurves:

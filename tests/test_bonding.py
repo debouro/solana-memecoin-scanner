@@ -38,16 +38,23 @@ class TestBonding(unittest.TestCase):
         self.assertEqual(bonding.classify_curve(self.bc), "standard")
 
     def test_mid_curve_standard_stays_proven(self):
-        # après des achats : les écarts virtuels restent exacts (73e12 / 30 SOL)
+        # après des achats, à produit constant : vtr*vsr = (supply + vtr-rtr) * (vsr-rsr)
         vtr = 1_000_000_000_000_000
-        vsr = 32_000_000_000
+        vsr = 32_190_000_000  # k / vtr avec k = 1.073e15 * 30e9
         bc = bonding.parse_bonding_curve(
             make_account(vtr, vsr, vtr - 73_000_000_000_000, vsr - 30_000_000_000,
                          bonding.STANDARD_SUPPLY_RAW)
         )
         self.assertTrue(bonding.is_standard_curve(bc))
         mcap_sol, _ = bonding.market_cap(bc, 100.0)
-        self.assertAlmostEqual(mcap_sol, 32.0, places=6)
+        self.assertAlmostEqual(mcap_sol, 32.19, places=6)
+
+    def test_small_rounding_drift_is_tolerated(self):
+        # dérive d'arrondi on-chain (quelques lamports) : la courbe reste standard prouvée
+        bc = bonding.parse_bonding_curve(
+            make_account(self.vtr, self.vsr + 500, self.rtr, 500, bonding.STANDARD_SUPPLY_RAW)
+        )
+        self.assertTrue(bonding.is_standard_curve(bc))
 
     def test_mayhem_supply_is_not_standard(self):
         # mayhem : offre 2 Md, un agent déplace la réserve de SOL -> mcap jamais calculée

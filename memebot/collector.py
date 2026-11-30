@@ -200,12 +200,13 @@ class Collector:
         if bc.complete:
             # coin migré : le mcap calculé depuis la courbe est faussé -> DexScreener pour les alertes
             db.mark_migrated(self.conn, mint, ts)
-            pair = self.dexscreener.token_prices([mint]).get(mint)
-            mcap_dex = float(pair["marketCap"]) if pair and pair.get("marketCap") is not None else None
-            if mcap_dex is not None:
-                for alert_id in watch.fire_due(self.conn, mint, mcap_dex, ts, self._watch_sender()):
-                    self.journal.append({"type": "watch_alert_fired", "mint": mint,
-                                         "alert_id": alert_id, "mcap_usd": mcap_dex, "ts": ts})
+            if dex_fallback:  # uniquement si une alerte /alerte active vise ce mint (sinon appel inutile)
+                pair = self.dexscreener.token_prices([mint]).get(mint)
+                mcap_dex = float(pair["marketCap"]) if pair and pair.get("marketCap") is not None else None
+                if mcap_dex is not None:
+                    for alert_id in watch.fire_due(self.conn, mint, mcap_dex, ts, self._watch_sender()):
+                        self.journal.append({"type": "watch_alert_fired", "mint": mint,
+                                             "alert_id": alert_id, "mcap_usd": mcap_dex, "ts": ts})
             return
         mcap_sol, mcap_usd = bonding.market_cap(bc, self.sol_price_usd())
         price_usd = bonding.price_usd_per_token(bc, self.sol_price_usd())
@@ -214,8 +215,9 @@ class Collector:
             denom = bc.virtual_token_reserves + bc.real_token_reserves
             if denom > 0:
                 curve_progress = bc.real_token_reserves / denom
-        if mcap_usd is None:
-            # courbe illisible (layout inconnu) ou prix SOL indisponible : repli DexScreener
+        if mcap_usd is None and dex_fallback:
+            # courbe non standard prouvée : repli DexScreener, mais seulement pour les mints
+            # avec alerte /alerte active (évite un appel DexScreener par coin à chaque cycle)
             pair = self.dexscreener.token_prices([mint]).get(mint)
             if pair and pair.get("marketCap") is not None:
                 mcap_usd = float(pair["marketCap"])
