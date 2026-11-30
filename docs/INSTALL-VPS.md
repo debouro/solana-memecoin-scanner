@@ -15,34 +15,50 @@ Le bot ne fait que des appels **sortants** (Telegram, RPC Solana, DexScreener, C
 
 ## 2. Première connexion (sécurisée)
 
-Depuis ton Mac :
+Sur ton Mac, la clé SSH (une seule fois) :
 
 ```bash
-ssh -i ~/.ssh/ma_cle_privee ubuntu@IP_DU_VPS
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+ssh-keygen -t ed25519 -C "macbook-theo"   # puis 3x Entrée (chemin par défaut, passphrase vide)
+cat ~/.ssh/id_ed25519.pub                 # copie cette ligne (clé publique)
 ```
 
-Sur le VPS, créer un utilisateur dédié et désactiver le login root/mot de passe :
+Première connexion au VPS (OVH envoie un mot de passe temporaire par e-mail ou via le lien
+secret du panneau ; à la première connexion Ubuntu **force le changement de mot de passe**,
+puis ferme la session : reconnecte-toi avec le nouveau mot de passe) :
 
 ```bash
-sudo adduser theo
-sudo usermod -aG sudo theo
-sudo mkdir -p /home/theo/.ssh
-sudo cp ~/.ssh/authorized_keys /home/theo/.ssh/authorized_keys
-sudo chown -R theo:theo /home/theo/.ssh
-sudo chmod 700 /home/theo/.ssh && sudo chmod 600 /home/theo/.ssh/authorized_keys
-sudo sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
-sudo sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config
-sudo systemctl restart sshd
+ssh ubuntu@IP_DU_VPS
+```
+
+Alternative propre : dans le panneau OVH (**Hébergement → Serveurs privés virtuels (VPS)** →
+cliquer sur le VPS → « … » → **Réinstaller**), choisir Ubuntu 24.04 et coller la clé publique
+dans le champ prévu → plus de mot de passe du tout.
+
+Sur le VPS, installer la clé publique (plus fiable que nano : un simple echo) et durcir SSH :
+
+```bash
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+echo "ssh-ed25519 AAAA... macbook-theo" >> ~/.ssh/authorized_keys   # colle TA clé publique
+chmod 600 ~/.ssh/authorized_keys
+cat ~/.ssh/authorized_keys                                          # vérifier qu'elle est bien là
+sudo sed -i -E 's/^#?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+sudo sed -i -E 's/^#?PermitRootLogin.*/PermitRootLogin no/' /etc/ssh/sshd_config
+sudo systemctl restart ssh        # sur Ubuntu le service s'appelle "ssh" (pas "sshd")
+sudo systemctl is-active ssh
 sudo apt update && sudo apt upgrade -y
 ```
 
-Nouvelle connexion avec le nouvel utilisateur : `ssh -i ~/.ssh/ma_cle_privee theo@IP_DU_VPS`
+On teste la clé AVANT de couper le mot de passe : depuis un nouvel onglet Mac,
+`ssh -i ~/.ssh/id_ed25519 ubuntu@IP_DU_VPS` doit ouvrir la session sans mot de passe.
 
 ## 3. Installer les dépendances
 
 ```bash
 sudo apt install -y python3.12 python3.12-venv python3-pip git sqlite3 ca-certificates
 ```
+
+L'utilisateur de travail reste **`ubuntu`** (il a sudo) — pas besoin d'en créer un autre.
 
 ## 4. Cloner le repo et configurer
 
@@ -84,10 +100,10 @@ After=network-online.target
 
 [Service]
 Type=simple
-User=theo
-WorkingDirectory=/home/theo/solana-memecoin-scanner
-Environment=SSL_CERT_FILE=/home/theo/solana-memecoin-scanner/.venv/lib/python3.12/site-packages/certifi/cacert.pem
-ExecStart=/home/theo/solana-memecoin-scanner/.venv/bin/python -m memebot.cli collect
+User=ubuntu
+WorkingDirectory=/home/ubuntu/solana-memecoin-scanner
+Environment=SSL_CERT_FILE=/home/ubuntu/solana-memecoin-scanner/.venv/lib/python3.12/site-packages/certifi/cacert.pem
+ExecStart=/home/ubuntu/solana-memecoin-scanner/.venv/bin/python -m memebot.cli collect
 Restart=always
 RestartSec=10
 
@@ -104,10 +120,10 @@ After=network-online.target
 
 [Service]
 Type=simple
-User=theo
-WorkingDirectory=/home/theo/solana-memecoin-scanner
-Environment=SSL_CERT_FILE=/home/theo/solana-memecoin-scanner/.venv/lib/python3.12/site-packages/certifi/cacert.pem
-ExecStart=/home/theo/solana-memecoin-scanner/.venv/bin/python -m memebot.cli bot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/solana-memecoin-scanner
+Environment=SSL_CERT_FILE=/home/ubuntu/solana-memecoin-scanner/.venv/lib/python3.12/site-packages/certifi/cacert.pem
+ExecStart=/home/ubuntu/solana-memecoin-scanner/.venv/bin/python -m memebot.cli bot
 Restart=always
 RestartSec=10
 
