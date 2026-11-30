@@ -454,12 +454,25 @@ class Collector:
         except Exception as exc:
             self.journal.append({"type": "post_migration_error", "error": str(exc), "ts": ts})
         self._cycle += 1
-        if self._cycle % 12 == 0:  # backfill trades toutes les ~12 cycles (le flux WS couvre le live)
-            self._poll_trades(ts)
 
-    TRADE_COINS_PER_CYCLE = 25
+    TRADE_COINS_PER_CYCLE = 50
     TRADE_SIG_LIMIT = 5
     TRADE_TX_PER_COIN = 2
+    TRADE_INTERVAL_S = 120.0  # backfill trades en tâche à part : ne bloque JAMAIS le cycle de polling
+
+    async def _trades_loop(self) -> None:
+        """Backfill des trades on-chain en tâche séparée (le flux WS couvre le live).
+
+        Ne doit pas tourner dans poll_active : une sweep RPC lente (>60 s) créerait un faux trou.
+        """
+        while not self._stop.exists():
+            await asyncio.sleep(self.TRADE_INTERVAL_S)
+            if self._stop.exists():
+                break
+            try:
+                await asyncio.to_thread(self._poll_trades, time.time())
+            except Exception as exc:
+                self.journal.append({"type": "trade_loop_error", "error": str(exc), "ts": time.time()})
 
     def _poll_trades(self, ts: float) -> None:
         """Lecture des trades on-chain (round-robin sur les coins actifs, signatures récentes)."""
@@ -545,6 +558,7 @@ class Collector:
     async def run(self) -> None:
         ws_task = asyncio.create_task(self._ws_loop())
         poll_task = asyncio.create_task(self._poll_loop())
+        trades_task = asyncio.create_task(self._trades_loop())
 
         async def watch_stop():
             # STOP doit être honoré même si la boucle WS est bloquée sans événement entrant
@@ -552,5 +566,6 @@ class Collector:
                 await asyncio.sleep(1.0)
             ws_task.cancel()
             poll_task.cancel()
+            trades_task.cancel()
 
-        await asyncio.gather(ws_task, poll_task, watch_stop(), return_exceptions=True)
+        await asyncio.gather(ws_task, poll_task, trades_task, watch_stop(), return_exceptions=True)

@@ -77,8 +77,8 @@ class FakeJournal:
         self.events.append(e)
 
 
-def make_collector(dex):
-    conn = sqlite3.connect(":memory:")
+def make_collector(dex, stop_file="/tmp/memebot-test-stop-inexistant"):
+    conn = sqlite3.connect(":memory:", check_same_thread=False)  # _trades_loop tourne en to_thread
     db.init_db(conn)
     journal = FakeJournal()
     s = SimpleNamespace(
@@ -86,7 +86,7 @@ def make_collector(dex):
         gap_threshold_s=60.0,
         mcap_thresholds_usd=(12000.0, 15000.0, 20000.0),
         snapshot_offsets_s=(30.0,),
-        stop_file="/tmp/memebot-test-stop-inexistant",
+        stop_file=stop_file,
         telegram_bot_token="",
         request_timeout_s=5.0,
         allow_unvalidated_alerts=False,
@@ -243,6 +243,7 @@ class FakeRpcPoll:
         self.curves = curves or {}
         self.fail_big = fail_big
         self.calls = []
+        self.sig_calls = 0
 
     def get_bonding_curves(self, mints):
         self.calls.append(list(mints))
@@ -251,6 +252,7 @@ class FakeRpcPoll:
         return {m: self.curves.get(m) for m in mints}
 
     def recent_signatures(self, mint, limit=100):
+        self.sig_calls += 1
         return []
 
 
@@ -336,6 +338,36 @@ class TestHandleTrade(unittest.TestCase):
 
 
 class TestPollActive(unittest.TestCase):
+    def test_poll_active_ne_lance_plus_le_backfill_trades(self):
+        # régression : le backfill trades dans poll_active créait des cycles > 60 s -> faux trous
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = FakeRpcPoll(curves={})
+        for i in range(3):
+            db.insert_coin(conn, f"T{i}", "C", "C", "cr", float(i))
+        for k in range(13):  # plus que l'ancien seuil de 12 cycles
+            asyncio.run(col.poll_active(1000.0 + 5 * k))
+        self.assertEqual(col.rpc.sig_calls, 0)
+
+    def test_trades_loop_sweep_a_part_puis_stop(self):
+        import pathlib
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        stop = pathlib.Path(tmp.name) / "STOP"
+        col, conn, journal = make_collector(FakeDex({}), stop_file=str(stop))
+        db.insert_coin(conn, "T1", "C", "C", "cr", 1.0)
+        col.rpc = FakeRpcPoll(curves={})
+        col.TRADE_INTERVAL_S = 0.05
+
+        async def run_once():
+            task = asyncio.create_task(col._trades_loop())
+            await asyncio.sleep(0.12)  # laisse passer une sweep
+            stop.touch()
+            await asyncio.wait_for(task, timeout=5)
+
+        asyncio.run(run_once())
+        self.assertGreaterEqual(col.rpc.sig_calls, 1)  # le backfill tourne hors du cycle de polling
+
     def test_round_robin_et_migration_si_courbe_disparue(self):
         col, conn, journal = make_collector(FakeDex({}))
         col.rpc = FakeRpcPoll(curves={})  # aucune courbe -> comptes absents
