@@ -489,7 +489,7 @@ class TestPollActive(unittest.TestCase):
         col, conn, journal = make_collector(FakeDex({}))
         col.rpc = FakeRpcPoll(curves={})  # aucune courbe -> comptes absents
         for i in range(5):
-            db.insert_coin(conn, f"M{i}", "C", "C", "cr", float(i))
+            db.insert_coin(conn, f"M{i}", "C", "C", "cr", -100000.0 + i)  # vieux coins -> round-robin seul
         col.CURVE_COINS_PER_CYCLE = 2
         asyncio.run(col.poll_active(100.0))
         self.assertEqual(sum(len(c) for c in col.rpc.calls), 2)  # round-robin : 2 coins/cycle
