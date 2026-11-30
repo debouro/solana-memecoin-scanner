@@ -76,8 +76,8 @@ class Settings:
         u.strip()
         for u in _env_str(
             "SOLANA_RPC_URLS",
-            "https://api.mainnet-beta.solana.com,https://solana-rpc.publicnode.com,"
-            "https://rpc.ankr.com/solana,https://solana.drpc.org",
+            # endpoints publics sans clé : ankr/drpc renvoient 403/400 -> retirés (ralentissaient tout)
+            "https://api.mainnet-beta.solana.com,https://solana-rpc.publicnode.com",
         ).split(",")
         if u.strip()
     )
