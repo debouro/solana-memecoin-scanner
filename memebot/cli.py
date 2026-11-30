@@ -1,6 +1,6 @@
 """Point d'entrée : python3 -m memebot.cli <commande>.
 
-Commandes : init-db, collect, bot, analyze, daily-check, test-rpc, classify.
+Commandes : init-db, collect, bot, analyze, validate, daily-check, test-rpc, classify.
 """
 
 import argparse
@@ -20,6 +20,7 @@ def main(argv=None) -> None:
     sub.add_parser("analyze", help="analyse hors ligne : étiquettes, signaux, verdict")
     sub.add_parser("daily-check", help="rapport de santé de la collecte")
     sub.add_parser("classify", help="reclasse le type de courbe des coins non classés (batch RPC, lecture seule)")
+    sub.add_parser("validate", help="valide la cohérence de la base collectée (lecture seule, avant analyze)")
     p_test = sub.add_parser("test-rpc", help="diagnostic live : signatures + parsing d'une tx pour un mint")
     p_test.add_argument("mint")
     args = parser.parse_args(argv)
@@ -162,6 +163,12 @@ def main(argv=None) -> None:
 
         conn = db.connect(settings.database_path)
         print(format_report(daily_check(conn, settings.journal_dir, settings.database_path)))
+    elif args.cmd == "validate":
+        from . import db
+        from .validate import format_report, validate_db
+
+        conn = db.connect(settings.database_path)
+        print(format_report(validate_db(conn)))
     elif args.cmd == "classify":
         from . import db
         from .collector import backfill_curve_types
