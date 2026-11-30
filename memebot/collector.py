@@ -71,10 +71,13 @@ def route_event(event: dict):
     return None
 
 
-def fetch_curves_robust(rpc, mints, on_error=None, batch: int = 100, sub: int = 10) -> dict:
+def fetch_curves_robust(rpc, mints, on_error=None, batch: int = 100, sub: int = 10):
     """getMultipleAccounts par batchs de 100 ; si un batch échoue (429…), on le découpe en
-    sous-batchs de 10 avant de conclure qu'un compte est absent (None)."""
+    sous-batchs de 10. Retourne (out, failed) : out[mint] = bytes | None (None = compte absent),
+    failed = ensemble des mints dont la lecture a ÉCHOUÉ (erreur RPC) — à ne JAMAIS confondre
+    avec un compte absent (sinon fausse migration / faux trou)."""
     out = {}
+    failed = set()
     for i in range(0, len(mints), batch):
         chunk = mints[i : i + batch]
         try:
@@ -89,9 +92,8 @@ def fetch_curves_robust(rpc, mints, on_error=None, batch: int = 100, sub: int = 
                 except Exception as exc2:
                     if on_error:
                         on_error(exc2)
-                    for m in part:
-                        out[m] = None
-    return out
+                    failed.update(part)
+    return out, failed
 
 
 def backfill_curve_types(conn, rpc) -> dict:
@@ -106,11 +108,13 @@ def backfill_curve_types(conn, rpc) -> dict:
         ).fetchall()
     ]
     errors = []
-    curves = fetch_curves_robust(rpc, mints, on_error=errors.append)
+    curves, failed = fetch_curves_robust(rpc, mints, on_error=errors.append)
     out = {"a_traiter": len(mints), "standard": 0, "mayhem": 0, "unknown": 0,
-           "sans_compte": 0, "erreurs_rpc": len(errors),
+           "sans_compte": 0, "erreurs_rpc": len(failed), "fausses_migrations_reparees": 0,
            "unknown_detail": {"supply_inconnue": 0, "produit_faux": 0, "parse_ko": 0}}
     for mint in mints:
+        if mint in failed:
+            continue  # erreur RPC : on ne conclut rien
         raw = curves.get(mint)
         if raw is None:
             out["sans_compte"] += 1
@@ -129,6 +133,13 @@ def backfill_curve_types(conn, rpc) -> dict:
                     out["unknown_detail"]["supply_inconnue"] += 1
                 else:
                     out["unknown_detail"]["produit_faux"] += 1
+            if not bc.complete:
+                # courbe présente et non clôturée : si le coin était marqué 'migrated' à cause
+                # d'erreurs RPC, c'était une fausse migration -> on le restaure 'active'
+                row = conn.execute("SELECT status FROM coins WHERE mint=?", (mint,)).fetchone()
+                if row and row[0] == "migrated":
+                    db.unmark_migrated(conn, mint)
+                    out["fausses_migrations_reparees"] += 1
         db.set_curve_type(conn, mint, ctype)
         out[ctype] += 1
     return out
@@ -404,7 +415,7 @@ class Collector:
             self.journal.append({"type": "post_migration_price", "mint": mint, "offset": label,
                                  "price_usd": pair.get("priceUsd"), "ts": at_ts})
 
-    CURVE_COINS_PER_CYCLE = 500  # round-robin : un cycle doit rester sous gap_threshold_s (60 s)
+    CURVE_COINS_PER_CYCLE = 250  # round-robin : un cycle doit rester sous gap_threshold_s (60 s)
 
     async def poll_active(self, ts: float) -> None:
         gap = self.gap_detector.mark(ts)
@@ -431,11 +442,13 @@ class Collector:
         subset = (tracked[start:] + tracked[:start])[: self.CURVE_COINS_PER_CYCLE]
         watch_set = set(watch_only)
         mints = sorted(set(subset) | watch_set)
-        curves = fetch_curves_robust(
+        curves, failed = fetch_curves_robust(
             self.rpc, mints,
             on_error=lambda exc: self.journal.append({"type": "rpc_batch_error", "error": str(exc), "ts": ts}),
         )
         for mint in mints:
+            if mint in failed:
+                continue  # erreur RPC : on ne conclut RIEN (pas de fausse migration, pas de traitement)
             raw = curves.get(mint)
             if raw is None and mint in tracked_set:
                 # courbe disparue de façon persistante = migration manquée par le flux WS

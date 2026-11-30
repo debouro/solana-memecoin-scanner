@@ -173,7 +173,7 @@ def main(argv=None) -> None:
         print(f"Coins à reclasser : {stats['a_traiter']}")
         print(f"  standard : {stats['standard']} · mayhem : {stats['mayhem']} · "
               f"unknown : {stats['unknown']} · sans compte courbe : {stats['sans_compte']} · "
-              f"erreurs RPC : {stats['erreurs_rpc']}")
+              f"erreurs RPC : {stats['erreurs_rpc']} · fausses migrations réparées : {stats['fausses_migrations_reparees']}")
         d = stats["unknown_detail"]
         print(f"  détail unknown : supply inconnue={d['supply_inconnue']} · "
               f"produit constant faux={d['produit_faux']} · parse impossible={d['parse_ko']}")

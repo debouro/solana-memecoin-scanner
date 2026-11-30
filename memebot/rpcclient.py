@@ -9,7 +9,7 @@ class RpcError(RuntimeError):
 
 
 class RpcClient:
-    def __init__(self, urls, session, timeout=15.0, max_retries=3, min_interval=0.1):
+    def __init__(self, urls, session, timeout=15.0, max_retries=2, min_interval=0.1):
         self.urls = [urls] if isinstance(urls, str) else list(urls)
         self.session = session
         self.timeout = timeout
@@ -40,12 +40,12 @@ class RpcClient:
                 )
             except Exception as exc:
                 last_exc = exc
-                time.sleep(0.5 * (2 ** attempt))
+                time.sleep(0.3 * (2 ** attempt))
                 continue
             self._last = time.time()
             if r.status_code == 429 or r.status_code >= 500:
                 last_exc = RpcError(f"HTTP {r.status_code} depuis {url}")
-                time.sleep(0.5 * (2 ** attempt))
+                time.sleep(0.3 * (2 ** attempt))
                 continue
             r.raise_for_status()
             data = r.json()

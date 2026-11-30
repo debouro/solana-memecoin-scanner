@@ -237,6 +237,33 @@ class TestBackfillCurveTypes(unittest.TestCase):
         self.assertEqual(out["unknown"], 3)
         self.assertEqual(out["unknown_detail"], {"supply_inconnue": 1, "produit_faux": 1, "parse_ko": 1})
 
+    def test_backfill_repare_les_fausses_migrations(self):
+        # coin marqué 'migrated' à cause d'erreurs RPC, mais sa courbe existe et n'est pas clôturée
+        conn = sqlite3.connect(":memory:")
+        db.init_db(conn)
+        db.insert_coin(conn, "Fake", "F", "F", "C", 1.0)  # curve_type NULL
+        db.mark_migrated(conn, "Fake", 2.0)
+        raw_std = make_account(1_073_000_000_000_000, 30_000_000_000,
+                               793_100_000_000_000, 0, bonding.STANDARD_SUPPLY_RAW)
+        out = backfill_curve_types(conn, FakeRpcCurves({"Fake": raw_std}))
+        self.assertEqual(out["fausses_migrations_reparees"], 1)
+        self.assertEqual(out["standard"], 1)
+        row = conn.execute("SELECT status, curve_type FROM coins WHERE mint='Fake'").fetchone()
+        self.assertEqual(row[0], "active")
+        self.assertEqual(row[1], "standard")
+
+    def test_backfill_ne_touche_pas_une_vraie_migration(self):
+        # courbe clôturée (complete=1) : la migration est réelle, on ne restaure pas
+        conn = sqlite3.connect(":memory:")
+        db.init_db(conn)
+        db.insert_coin(conn, "Real", "R", "R", "C", 1.0)
+        db.mark_migrated(conn, "Real", 2.0)
+        raw_done = make_account(0, 0, 0, 0, bonding.STANDARD_SUPPLY_RAW, complete=1)
+        out = backfill_curve_types(conn, FakeRpcCurves({"Real": raw_done}))
+        self.assertEqual(out["fausses_migrations_reparees"], 0)
+        row = conn.execute("SELECT status FROM coins WHERE mint='Real'").fetchone()
+        self.assertEqual(row[0], "migrated")
+
 
 class FakeRpcPoll:
     def __init__(self, curves=None, fail_big=False):
@@ -262,18 +289,20 @@ class TestFetchCurvesRobust(unittest.TestCase):
                            1_000_000_000_000_000, 0, bonding.STANDARD_SUPPLY_RAW)
         rpc = FakeRpcPoll(curves={f"m{i}": raw for i in range(25)}, fail_big=True)
         errors = []
-        out = fetch_curves_robust(rpc, [f"m{i}" for i in range(25)], on_error=errors.append)
+        out, failed = fetch_curves_robust(rpc, [f"m{i}" for i in range(25)], on_error=errors.append)
         self.assertEqual(len(out), 25)
         self.assertTrue(all(v is not None for v in out.values()))
+        self.assertEqual(failed, set())  # sous-batchs OK -> aucune erreur restante
         self.assertTrue(errors)  # le batch de 100 a échoué puis a été découpé
 
-    def test_echec_total_met_none_sans_perdre_de_mint(self):
+    def test_echec_total_met_none_dans_failed_pas_sans_compte(self):
         class AlwaysFail:
             def get_bonding_curves(self, mints):
                 raise RuntimeError("rpc down")
 
-        out = fetch_curves_robust(AlwaysFail(), ["a", "b", "c"])
-        self.assertEqual(out, {"a": None, "b": None, "c": None})
+        out, failed = fetch_curves_robust(AlwaysFail(), ["a", "b", "c"])
+        self.assertEqual(out, {})  # rien de conclu
+        self.assertEqual(failed, {"a", "b", "c"})  # erreur RPC, PAS "compte absent"
 
 
 class TestHandleNewToken(unittest.TestCase):
@@ -449,6 +478,25 @@ class TestPollActive(unittest.TestCase):
         n = conn.execute("SELECT COUNT(*) FROM coins WHERE status='migrated'").fetchone()[0]
         self.assertEqual(n, 5)
         self.assertTrue(any(e.get("type") == "migration_detected_no_curve" for e in journal.events))
+
+    def test_erreur_rpc_ne_provoque_pas_de_fausse_migration(self):
+        # régression : un 429 ne doit PAS être lu comme "courbe disparue = migré"
+        class RpcDown:
+            def get_bonding_curves(self, mints):
+                raise RuntimeError("429 Too Many Requests")
+
+            def recent_signatures(self, mint, limit=100):
+                return []
+
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = RpcDown()
+        for i in range(3):
+            db.insert_coin(conn, f"E{i}", "C", "C", "cr", float(i))
+        for k in range(5):
+            asyncio.run(col.poll_active(100.0 + 5 * k))
+        n = conn.execute("SELECT COUNT(*) FROM coins WHERE status='migrated'").fetchone()[0]
+        self.assertEqual(n, 0)
+        self.assertFalse(any(e.get("type") == "migration_detected_no_curve" for e in journal.events))
 
 
 if __name__ == "__main__":

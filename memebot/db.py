@@ -188,6 +188,12 @@ def mark_migrated(conn, mint, migrated_at) -> None:
     conn.commit()
 
 
+def unmark_migrated(conn, mint) -> None:
+    """Annule une migration (fausse positive, ex. erreurs RPC lues comme 'compte absent')."""
+    conn.execute("UPDATE coins SET status='active', migrated_at=NULL WHERE mint=?", (mint,))
+    conn.commit()
+
+
 def set_curve_type(conn, mint, curve_type) -> None:
     """Enregistre le type de courbe une seule fois (standard prouvée / mayhem / unknown)."""
     conn.execute(
