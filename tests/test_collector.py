@@ -324,16 +324,83 @@ class TestHandleTrade(unittest.TestCase):
     def test_ws_trade_event_is_inserted(self):
         col, conn, journal = make_collector(FakeDex({}))
         db.insert_coin(conn, "M", "N", "S", "C", 1.0)
-        col.handle_trade({"signature": "sig1", "mint": "M", "txType": "buy", "isBuy": True,
-                          "solAmount": 0.5, "tokenAmount": 1000.0,
-                          "traderPublicKey": "T", "timestamp": 100.0})
+        ok = col.handle_trade({"signature": "sig1", "mint": "M", "txType": "buy", "isBuy": True,
+                               "solAmount": 0.5, "tokenAmount": 1000.0,
+                               "traderPublicKey": "T", "timestamp": 100.0})
+        self.assertTrue(ok)
         row = conn.execute(
             "SELECT side, sol_amount, token_amount, trader FROM trades WHERE signature='sig1' AND mint='M'"
         ).fetchone()
         self.assertEqual(tuple(row), ("buy", 0.5, 1000.0, "T"))
         # doublon (même signature) : pas réinséré
-        col.handle_trade({"signature": "sig1", "mint": "M", "txType": "buy", "isBuy": True})
+        ok2 = col.handle_trade({"signature": "sig1", "mint": "M", "txType": "buy", "isBuy": True})
+        self.assertFalse(ok2)
         n = conn.execute("SELECT COUNT(*) FROM trades WHERE signature='sig1'").fetchone()[0]
+        self.assertEqual(n, 1)
+
+
+class FakePortal:
+    def __init__(self, events):
+        self.events = events
+        self.topics_seen = []
+
+    def subscribe(self, topics=("subscribeNewToken", "subscribeMigration")):
+        self.topics_seen.append(tuple(topics))
+
+        async def gen():
+            for e in self.events:
+                yield e
+
+        return gen()
+
+
+class TestWsLoops(unittest.TestCase):
+    def _collector_with_stop(self, tmp):
+        import pathlib
+        stop = pathlib.Path(tmp) / "STOP"
+        return make_collector(FakeDex({}), stop_file=str(stop)), stop
+
+    def test_ws_trade_loop_connexion_dediee_et_insertion(self):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        (col, conn, journal), stop = self._collector_with_stop(tmp.name)
+        col.pumpportal = FakePortal([
+            {"txType": "buy", "mint": "M", "signature": "s1", "isBuy": True,
+             "solAmount": 1.0, "traderPublicKey": "T", "timestamp": 5.0},
+            {"txType": "sell", "mint": "M", "signature": "s2", "isBuy": False, "timestamp": 6.0},
+        ])
+
+        async def run():
+            task = asyncio.create_task(col._ws_trade_loop())
+            await asyncio.sleep(0.2)
+            stop.touch()
+            await asyncio.wait_for(task, timeout=5)
+
+        asyncio.run(run())
+        self.assertEqual(col.pumpportal.topics_seen, [("subscribeTrade",)])
+        n = conn.execute("SELECT COUNT(*) FROM trades").fetchone()[0]
+        self.assertEqual(n, 2)
+
+    def test_ws_loop_tokens_ne_souscrit_pas_aux_trades(self):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        (col, conn, journal), stop = self._collector_with_stop(tmp.name)
+        col.pumpportal = FakePortal([
+            {"txType": "create", "mint": "M", "name": "C", "symbol": "C", "pool": "pump",
+             "traderPublicKey": "CR", "timestamp": 5.0},
+        ])
+
+        async def run():
+            task = asyncio.create_task(col._ws_loop())
+            await asyncio.sleep(0.2)
+            stop.touch()
+            await asyncio.wait_for(task, timeout=5)
+
+        asyncio.run(run())
+        self.assertEqual(col.pumpportal.topics_seen, [("subscribeNewToken", "subscribeMigration")])
+        n = conn.execute("SELECT COUNT(*) FROM coins").fetchone()[0]
         self.assertEqual(n, 1)
 
 

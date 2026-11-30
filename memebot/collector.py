@@ -196,11 +196,11 @@ class Collector:
             db.set_curve_type(self.conn, mint, curve_type)  # prioritaire sur la preuve courbe
         self.journal.append({"type": "new_token", "mint": mint, "event": event})
 
-    def handle_trade(self, event: dict) -> None:
+    def handle_trade(self, event: dict) -> bool:
         mint = event.get("mint")
         signature = event.get("signature")
         if not mint or not signature:
-            return
+            return False
         inserted = db.insert_trade(
             self.conn,
             signature=signature,
@@ -213,6 +213,7 @@ class Collector:
         )
         if inserted:
             self.journal.append({"type": "trade", "mint": mint, "event": event})
+        return inserted
 
     def handle_migration(self, event: dict) -> None:
         mint = event.get("mint")
@@ -455,8 +456,8 @@ class Collector:
             self.journal.append({"type": "post_migration_error", "error": str(exc), "ts": ts})
         self._cycle += 1
 
-    TRADE_COINS_PER_CYCLE = 50
-    TRADE_SIG_LIMIT = 5
+    TRADE_COINS_PER_CYCLE = 100
+    TRADE_SIG_LIMIT = 8
     TRADE_TX_PER_COIN = 2
     TRADE_INTERVAL_S = 120.0  # backfill trades en tâche à part : ne bloque JAMAIS le cycle de polling
 
@@ -526,12 +527,16 @@ class Collector:
                              "new": total_new, "inserted": total_inserted, "ts": ts})
 
     async def _ws_loop(self) -> None:
+        """Flux créations + migrations. Le flux trades a sa propre connexion (_ws_trade_loop)."""
         backoff = 1.0
+        n_events = 0
+        last_stats = time.time()
         while not self._stop.exists():
             try:
-                async for event in self.pumpportal.subscribe():
+                async for event in self.pumpportal.subscribe(topics=("subscribeNewToken", "subscribeMigration")):
                     if self._stop.exists():
                         break
+                    n_events += 1
                     kind = route_event(event)
                     if kind == "migration":
                         self.handle_migration(event)
@@ -539,11 +544,48 @@ class Collector:
                         self.handle_trade(event)
                     elif kind == "new_token":
                         self.handle_new_token(event)
+                    now = time.time()
+                    if now - last_stats >= 60:
+                        self.journal.append({"type": "ws_stats", "stream": "tokens", "events": n_events, "ts": now})
+                        n_events = 0
+                        last_stats = now
                 backoff = 1.0  # flux terminé proprement : on reconnecte tout de suite
                 await asyncio.sleep(1.0)
             except Exception as exc:  # connexion tombée : on note le trou et on reconnecte
                 self.journal.append({
                     "type": "ws_error",
+                    "stream": "tokens",
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "ts": time.time(),
+                })
+                await asyncio.sleep(backoff)
+                backoff = next_backoff(backoff)
+
+    async def _ws_trade_loop(self) -> None:
+        """Flux trades sur une connexion dédiée : volume élevé, ne doit pas faire tomber le flux tokens."""
+        backoff = 1.0
+        n_events = n_trades = 0
+        last_stats = time.time()
+        while not self._stop.exists():
+            try:
+                async for event in self.pumpportal.subscribe(topics=("subscribeTrade",)):
+                    if self._stop.exists():
+                        break
+                    n_events += 1
+                    if route_event(event) == "trade" and self.handle_trade(event):
+                        n_trades += 1
+                    now = time.time()
+                    if now - last_stats >= 60:
+                        self.journal.append({"type": "ws_stats", "stream": "trades",
+                                             "events": n_events, "inserted": n_trades, "ts": now})
+                        n_events = n_trades = 0
+                        last_stats = now
+                backoff = 1.0
+                await asyncio.sleep(1.0)
+            except Exception as exc:
+                self.journal.append({
+                    "type": "ws_error",
+                    "stream": "trades",
                     "error": f"{type(exc).__name__}: {exc}",
                     "ts": time.time(),
                 })
@@ -557,15 +599,17 @@ class Collector:
 
     async def run(self) -> None:
         ws_task = asyncio.create_task(self._ws_loop())
+        ws_trade_task = asyncio.create_task(self._ws_trade_loop())
         poll_task = asyncio.create_task(self._poll_loop())
         trades_task = asyncio.create_task(self._trades_loop())
 
         async def watch_stop():
-            # STOP doit être honoré même si la boucle WS est bloquée sans événement entrant
+            # STOP doit être honoré même si une boucle WS est bloquée sans événement entrant
             while not self._stop.exists():
                 await asyncio.sleep(1.0)
             ws_task.cancel()
+            ws_trade_task.cancel()
             poll_task.cancel()
             trades_task.cancel()
 
-        await asyncio.gather(ws_task, poll_task, trades_task, watch_stop(), return_exceptions=True)
+        await asyncio.gather(ws_task, ws_trade_task, poll_task, trades_task, watch_stop(), return_exceptions=True)
