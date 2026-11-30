@@ -172,6 +172,16 @@ class Collector:
         mint = event.get("mint")
         if not mint:
             return
+        pool = event.get("pool")
+        if pool and pool != "pump":
+            # pools non « pump » : comptés et ignorés, jamais suivis
+            n = int(db.get_meta(self.conn, "ignored_non_pump_pools") or 0) + 1
+            db.set_meta(self.conn, "ignored_non_pump_pools", n)
+            self.journal.append({"type": "ignored_pool", "mint": mint, "pool": pool,
+                                 "ts": event.get("timestamp") or time.time()})
+            return
+        curve_type = "mayhem" if event.get("is_mayhem_mode") else None  # flag WS : réserve de SOL déplacée par un agent
+        uri = event.get("uri") or event.get("metadataUri")
         db.insert_coin(
             self.conn,
             mint,
@@ -179,8 +189,11 @@ class Collector:
             event.get("symbol"),
             event.get("traderPublicKey"),
             event.get("timestamp") or time.time(),
-            social={"uri": event.get("metadataUri")} if event.get("metadataUri") else None,
+            curve_type=curve_type,
+            social={"uri": uri} if uri else None,
         )
+        if curve_type:
+            db.set_curve_type(self.conn, mint, curve_type)  # prioritaire sur la preuve courbe
         self.journal.append({"type": "new_token", "mint": mint, "event": event})
 
     def handle_trade(self, event: dict) -> None:
@@ -240,14 +253,19 @@ class Collector:
                         self.journal.append({"type": "watch_alert_fired", "mint": mint,
                                              "alert_id": alert_id, "mcap_usd": mcap_dex, "ts": ts})
             return
-        mcap_sol, mcap_usd = bonding.market_cap(bc, self.sol_price_usd())
-        price_usd = bonding.price_usd_per_token(bc, self.sol_price_usd())
-        curve_progress = None
-        if bonding.is_standard_curve(bc):
-            curve_progress = (
-                (bonding.STANDARD_VIRTUAL_TOKEN_RESERVES_0 - bc.virtual_token_reserves)
-                / bonding.STANDARD_VIRTUAL_TOKEN_RESERVES_0
-            )
+        row = self.conn.execute("SELECT curve_type FROM coins WHERE mint=?", (mint,)).fetchone()
+        mayhem = bool(row and row[0] == "mayhem")  # flag WS : mcap courbe non fiable, jamais devinée
+        if mayhem:
+            mcap_sol = mcap_usd = price_usd = curve_progress = None
+        else:
+            mcap_sol, mcap_usd = bonding.market_cap(bc, self.sol_price_usd())
+            price_usd = bonding.price_usd_per_token(bc, self.sol_price_usd())
+            curve_progress = None
+            if bonding.is_standard_curve(bc):
+                curve_progress = (
+                    (bonding.STANDARD_VIRTUAL_TOKEN_RESERVES_0 - bc.virtual_token_reserves)
+                    / bonding.STANDARD_VIRTUAL_TOKEN_RESERVES_0
+                )
         if mcap_usd is None and dex_fallback:
             # courbe non standard prouvée : repli DexScreener, mais seulement pour les mints
             # avec alerte /alerte active (évite un appel DexScreener par coin à chaque cycle)

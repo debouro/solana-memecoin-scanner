@@ -26,6 +26,7 @@ def progression(conn, decision_threshold_usd: float = 12000.0) -> dict:
         "gems": one("SELECT COUNT(*) FROM labels WHERE label='gem'"),
         "signals": one("SELECT COUNT(*) FROM signals"),
         "watch_alerts_active": one("SELECT COUNT(*) FROM watch_alerts WHERE active=1"),
+        "pools_ignores": int(db.get_meta(conn, "ignored_non_pump_pools") or 0),
         "verdict": (db.latest_verdict(conn) or {}).get("verdict"),
     }
 
@@ -42,5 +43,6 @@ def format_progression(stats: dict, decision_threshold_usd: float = 12000.0) -> 
         f"📸 Instantanés : {stats['snapshots']} · trous notés : {stats['gaps']}\n"
         f"🏷️ Étiquettes : {stats['labels']} (dont gems : {stats['gems']}) · signaux : {stats['signals']}\n"
         f"🔔 Alertes de seuil actives : {stats['watch_alerts_active']}\n"
+        f"🚫 Pools non « pump » ignorés : {stats['pools_ignores']}\n"
         f"⚖️ Dernier verdict : {verdict}"
     )

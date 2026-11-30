@@ -274,6 +274,50 @@ class TestFetchCurvesRobust(unittest.TestCase):
         self.assertEqual(out, {"a": None, "b": None, "c": None})
 
 
+class TestHandleNewToken(unittest.TestCase):
+    def test_mayhem_flag_sets_curve_type_and_uri(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        col.handle_new_token({"mint": "M1", "name": "May", "symbol": "MAY",
+                              "traderPublicKey": "C", "timestamp": 100.0, "pool": "pump",
+                              "is_mayhem_mode": True, "uri": "https://ipfs.io/ipfs/x"})
+        row = conn.execute("SELECT curve_type, social_json FROM coins WHERE mint='M1'").fetchone()
+        self.assertEqual(row[0], "mayhem")
+        self.assertIn("https://ipfs.io/ipfs/x", row[1])
+
+    def test_standard_create_leaves_curve_type_null(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        col.handle_new_token({"mint": "M2", "name": "Std", "symbol": "STD", "pool": "pump",
+                              "is_mayhem_mode": False, "timestamp": 100.0})
+        row = conn.execute("SELECT curve_type FROM coins WHERE mint='M2'").fetchone()
+        self.assertIsNone(row[0])  # la preuve viendra de la courbe (jamais deviné)
+
+    def test_non_pump_pool_counted_and_ignored(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        col.handle_new_token({"mint": "M3", "name": "X", "pool": "raydium", "timestamp": 100.0})
+        col.handle_new_token({"mint": "M4", "name": "Y", "pool": "pump.fun", "timestamp": 101.0})
+        n = conn.execute("SELECT COUNT(*) FROM coins").fetchone()[0]
+        self.assertEqual(n, 0)  # aucun suivi
+        self.assertEqual(db.get_meta(conn, "ignored_non_pump_pools"), "2")
+        self.assertTrue(any(e.get("type") == "ignored_pool" for e in journal.events))
+
+    def test_mayhem_flag_wins_over_curve_proof(self):
+        # coin mayhem (flag WS) dont la courbe passe encore la preuve à la création : mcap reste vide
+        mint = "M5"
+        dex = FakeDex({})
+        col, conn, journal = make_collector(dex)
+        col.handle_new_token({"mint": mint, "name": "May", "pool": "pump",
+                              "is_mayhem_mode": True, "timestamp": 100.0})
+        raw = make_account(1_073_000_000_000_000, 30_000_000_000,
+                           793_100_000_000_000, 0, bonding.STANDARD_SUPPLY_RAW)
+        col.process_coin(mint, 200.0, raw)
+        self.assertEqual(dex.calls, 0)  # pas de fallback DexScreener sans alerte
+        self.assertEqual([e for e in journal.events if e.get("type") == "curve_mcap_fallback_dex"], [])
+        row = conn.execute("SELECT mcap_usd FROM snapshots WHERE mint=?", (mint,)).fetchone()
+        self.assertIsNone(row)
+        ctype = conn.execute("SELECT curve_type FROM coins WHERE mint=?", (mint,)).fetchone()[0]
+        self.assertEqual(ctype, "mayhem")
+
+
 class TestHandleTrade(unittest.TestCase):
     def test_ws_trade_event_is_inserted(self):
         col, conn, journal = make_collector(FakeDex({}))
