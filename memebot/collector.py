@@ -244,9 +244,10 @@ class Collector:
         price_usd = bonding.price_usd_per_token(bc, self.sol_price_usd())
         curve_progress = None
         if bonding.is_standard_curve(bc):
-            denom = bc.virtual_token_reserves + bc.real_token_reserves
-            if denom > 0:
-                curve_progress = bc.real_token_reserves / denom
+            curve_progress = (
+                (bonding.STANDARD_VIRTUAL_TOKEN_RESERVES_0 - bc.virtual_token_reserves)
+                / bonding.STANDARD_VIRTUAL_TOKEN_RESERVES_0
+            )
         if mcap_usd is None and dex_fallback:
             # courbe non standard prouvée : repli DexScreener, mais seulement pour les mints
             # avec alerte /alerte active (évite un appel DexScreener par coin à chaque cycle)

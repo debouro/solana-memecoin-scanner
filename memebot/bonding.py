@@ -7,6 +7,8 @@ LAMPORTS_PER_SOL = 1_000_000_000
 RAW_PER_WHOLE_TOKEN = 1_000_000  # 6 décimales
 STANDARD_SUPPLY_RAW = 1_000_000_000_000_000  # 1 milliard de tokens
 MAYHEM_SUPPLY_RAW = 2_000_000_000_000_000    # 2 milliards (mode « mayhem »)
+STANDARD_VIRTUAL_TOKEN_RESERVES_0 = 1_073_000_000_000_000  # vtr à la création (constante)
+STANDARD_VIRTUAL_SOL_RESERVES_0 = 30_000_000_000           # vsr à la création : 30 SOL (preuve de cotation en SOL)
 
 _DISCRIMINATOR_LEN = 8
 
@@ -38,36 +40,35 @@ def curve_type(token_total_supply: int) -> str:
 
 
 def is_standard_curve(bc: BondingCurve) -> bool:
-    """True si la courbe est standard prouvée : offre 1 Md ET produit constant respecté.
+    """True si la courbe est standard prouvée : offre 1 Md ET produit constant initial respecté.
 
-    Sur une vraie courbe à produit constant, les écarts virtuels (vtr-rtr, vsr-rsr) sont des
-    constantes, donc vtr*vsr == (supply + vtr - rtr) * (vsr - rsr) à l'arrondi près (tolérance
-    0,01 %). En mayhem un agent déplace la réserve de SOL : le produit ne colle plus (cas réel
-    observé : écart de 16 %) -> non prouvé. Sans preuve de cotation en SOL, la mcap reste vide.
+    À la création d'une courbe standard : vtr = 1.073e15 et vsr = 30 SOL, donc
+    vtr*vsr == 1.073e15 * 30 SOL (k0) à l'arrondi près, à tout moment de la vie de la courbe.
+    Si un agent déplace la réserve de SOL (mayhem / coté hors SOL), le produit ne colle plus
+    (cas réel Pork Pork : vsr à 159 696 SOL au lieu de ~30) -> non prouvé, mcap vide, jamais devinée.
     """
     if curve_type(bc.token_total_supply) != "standard":
         return False
     if bc.virtual_token_reserves <= 0 or bc.virtual_sol_reserves <= 0:
         return False
-    if bc.virtual_token_reserves < bc.real_token_reserves:
-        return False
-    if bc.virtual_sol_reserves < bc.real_sol_reserves:
-        return False
-    gap_tokens = bc.virtual_token_reserves - bc.real_token_reserves
-    gap_sol = bc.virtual_sol_reserves - bc.real_sol_reserves
-    if gap_sol <= 0:
-        return False
     k = bc.virtual_token_reserves * bc.virtual_sol_reserves
-    k0 = (bc.token_total_supply + gap_tokens) * gap_sol
-    return abs(k - k0) <= 1e-4 * k
+    k0 = STANDARD_VIRTUAL_TOKEN_RESERVES_0 * STANDARD_VIRTUAL_SOL_RESERVES_0
+    return abs(k - k0) <= 1e-4 * k0
 
 
 def classify_curve(bc: BondingCurve) -> str:
-    """'standard' (prouvée), 'mayhem' (offre 2 Md) ou 'unknown' — enregistrée, jamais devinée."""
+    """'standard' (prouvée), 'mayhem' (offre 2 Md) ou 'unknown' — enregistrée, jamais devinée.
+
+    Une courbe clôturée (complete=1, réserves à zéro) avec offre 1 Md est un coin standard migré.
+    """
     if is_standard_curve(bc):
         return "standard"
     t = curve_type(bc.token_total_supply)
-    return t if t == "mayhem" else "unknown"
+    if t == "mayhem":
+        return "mayhem"
+    if bc.complete and t == "standard":
+        return "standard"  # courbe standard migrée (réserves vidées à la migration)
+    return "unknown"
 
 
 def curve_diag(bc: BondingCurve) -> str:
@@ -78,13 +79,10 @@ def curve_diag(bc: BondingCurve) -> str:
         return f"supply={bc.token_total_supply} (ni 1 Md ni 2 Md)"
     if bc.virtual_token_reserves <= 0 or bc.virtual_sol_reserves <= 0:
         return f"réserves virtuelles nulles (vtr={bc.virtual_token_reserves}, vsr={bc.virtual_sol_reserves})"
-    gap_t = bc.virtual_token_reserves - bc.real_token_reserves
-    gap_s = bc.virtual_sol_reserves - bc.real_sol_reserves
-    if gap_t <= 0 or gap_s <= 0:
-        return f"écarts virtuels négatifs (gap_t={gap_t}, gap_s={gap_s})"
     k = bc.virtual_token_reserves * bc.virtual_sol_reserves
-    k0 = (bc.token_total_supply + gap_t) * gap_s
-    return f"produit constant faux de {abs(k - k0) / k * 100:.2f} % (gap_t={gap_t}, gap_s={gap_s})"
+    k0 = STANDARD_VIRTUAL_TOKEN_RESERVES_0 * STANDARD_VIRTUAL_SOL_RESERVES_0
+    return (f"produit constant faux de {abs(k - k0) / k0 * 100:.2f} % "
+            f"(vtr={bc.virtual_token_reserves}, vsr={bc.virtual_sol_reserves}, k0 attendu={k0})")
 
 
 def price_lamports_per_raw_token(bc: BondingCurve):

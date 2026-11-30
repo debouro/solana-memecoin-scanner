@@ -78,11 +78,20 @@ class TestBonding(unittest.TestCase):
         self.assertEqual(bonding.market_cap(bc, 100.0), (None, None))
         self.assertIsNone(bonding.price_usd_per_token(bc, 100.0))
 
-    def test_broken_sol_gap_rejected(self):
+    def test_moved_sol_reserve_rejected(self):
+        # réserve de SOL déplacée par un agent (mayhem / hors SOL) : le produit constant casse
         bc = bonding.parse_bonding_curve(
-            make_account(self.vtr, self.vsr, self.rtr, 1_000_000_000, bonding.STANDARD_SUPPLY_RAW)
+            make_account(self.vtr, 159_695_752_586_648, self.rtr, 49_893_386_247, bonding.STANDARD_SUPPLY_RAW)
         )
-        self.assertFalse(bonding.is_standard_curve(bc))  # vsr-rsr = 29 SOL != 30
+        self.assertFalse(bonding.is_standard_curve(bc))
+
+    def test_complete_standard_curve_classified_standard(self):
+        # courbe migrée : réserves vidées, offre 1 Md -> standard (analysable post-migration)
+        bc = bonding.parse_bonding_curve(
+            make_account(0, 0, 0, 0, bonding.STANDARD_SUPPLY_RAW, complete=1)
+        )
+        self.assertFalse(bonding.is_standard_curve(bc))  # plus de réserves -> mcap vide
+        self.assertEqual(bonding.classify_curve(bc), "standard")
 
     def test_market_cap_sol_and_usd(self):
         mcap_sol, mcap_usd = bonding.market_cap(self.bc, 100.0)
