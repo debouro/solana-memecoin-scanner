@@ -69,6 +69,11 @@ class FakeGecko:
         return 100.0
 
 
+class FakeGeckoDown:
+    def sol_price_usd(self):
+        raise ConnectionError("CERTIFICATE_VERIFY_FAILED")
+
+
 class FakeJournal:
     def __init__(self):
         self.events = []
@@ -303,6 +308,22 @@ class TestFetchCurvesRobust(unittest.TestCase):
         out, failed = fetch_curves_robust(AlwaysFail(), ["a", "b", "c"])
         self.assertEqual(out, {})  # rien de conclu
         self.assertEqual(failed, {"a", "b", "c"})  # erreur RPC, PAS "compte absent"
+
+
+class TestSolPrice(unittest.TestCase):
+    def test_sol_price_en_echec_renvoie_none_et_journalise(self):
+        # sans prix SOL, mcap_usd = None -> aucun franchissement détecté (jamais deviné)
+        conn = sqlite3.connect(":memory:", check_same_thread=False)
+        db.init_db(conn)
+        journal = FakeJournal()
+        import types
+        s = types.SimpleNamespace(paper_only=True, gap_threshold_s=60.0,
+                                  mcap_thresholds_usd=(12000.0,), snapshot_offsets_s=(30.0,),
+                                  stop_file="/tmp/x", telegram_bot_token="", request_timeout_s=5.0,
+                                  allow_unvalidated_alerts=False, post_migration_offsets_s=())
+        col = Collector(s, conn, journal, None, None, FakeDex({}), FakeGeckoDown())
+        self.assertIsNone(col.sol_price_usd())
+        self.assertTrue(any(e.get("type") == "sol_price_error" for e in journal.events))
 
 
 class TestHandleNewToken(unittest.TestCase):

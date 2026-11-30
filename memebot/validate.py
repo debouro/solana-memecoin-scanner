@@ -110,6 +110,12 @@ def validate_db(conn, now=None) -> dict:
         "SELECT COUNT(DISTINCT s.mint) FROM snapshots s JOIN coins c ON c.mint = s.mint "
         "WHERE s.trigger LIKE 'mcap_%' AND c.curve_type='standard'"
     ).fetchone()[0]
+    info["snapshots_derniere_heure"] = conn.execute(
+        "SELECT COUNT(*) FROM snapshots WHERE ts > ?", (now - 3600,)
+    ).fetchone()[0]
+    info["snapshots_derniere_24h"] = conn.execute(
+        "SELECT COUNT(*) FROM snapshots WHERE ts > ?", (now - 86400,)
+    ).fetchone()[0]
 
     return {"ok": not issues, "stats": stats, "info": info, "issues": issues[:50], "n_issues": len(issues)}
 
@@ -122,6 +128,8 @@ def format_report(report: dict) -> str:
         f"Trades : {s['trades']} (orphelins : {report['info']['trades_orphelins']}) · Instantanés : {s['snapshots']} · Trous : {s['gaps']}",
         f"Alertes de seuil : {s['watch_alerts']} · Prix post-migration : {s['post_migration_prices']}",
         f"🎯 Coins étiquetables (standard + seuil franchi) : {report['info']['standard_ayant_franchi_12k']}",
+        f"🫀 Détection vivante ? instantanés dernière heure : {report['info']['snapshots_derniere_heure']}"
+        f" · dernières 24 h : {report['info']['snapshots_derniere_24h']}",
     ]
     if report["ok"]:
         lines.append("✅ Aucun problème détecté : la base est cohérente, l'analyse peut tourner.")

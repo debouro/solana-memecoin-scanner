@@ -168,8 +168,14 @@ class Collector:
     def sol_price_usd(self):
         now = time.time()
         if self._sol_price is None or now - self._sol_price_ts > 60:
-            self._sol_price = self.coingecko.sol_price_usd()
-            self._sol_price_ts = now
+            try:
+                self._sol_price = self.coingecko.sol_price_usd()
+                self._sol_price_ts = now
+            except Exception as exc:
+                # sans prix SOL, aucune mcap USD n'est calculable -> aucun franchissement détecté
+                self._sol_price = None
+                self._sol_price_ts = now
+                self.journal.append({"type": "sol_price_error", "error": str(exc), "ts": now})
         return self._sol_price
 
     def _tracker(self, mint) -> CoinTracker:

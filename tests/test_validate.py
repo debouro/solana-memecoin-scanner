@@ -30,7 +30,10 @@ class TestValidate(unittest.TestCase):
         self.assertTrue(rep["ok"], rep["issues"])
         self.assertEqual(rep["stats"]["coins"], 1)
         self.assertEqual(rep["info"]["standard_ayant_franchi_12k"], 1)
+        self.assertEqual(rep["info"]["snapshots_derniere_heure"], 0)  # ts=1100, now=3000 -> hors 1h
+        self.assertEqual(rep["info"]["snapshots_derniere_24h"], 1)
         self.assertIn("✅", format_report(rep))
+        self.assertIn("instantanés dernière heure", format_report(rep))
 
     def test_detecte_les_incoherences(self):
         db.insert_coin(self.conn, "!!!pasbase58!!!", "A", "A", "C", -5.0, curve_type="weird")
