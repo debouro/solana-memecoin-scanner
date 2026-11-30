@@ -96,8 +96,11 @@ CREATE TABLE IF NOT EXISTS watch_alerts (
 
 
 def connect(path: str | Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(str(path))
+    # check_same_thread=False : la boucle de backfill trades tourne en thread (asyncio.to_thread) ;
+    # sqlite3 est compilé en mode sérialisé (threadsafety=3), la connexion reste sûre en WAL
+    conn = sqlite3.connect(str(path), check_same_thread=False)
     conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=5000")
     init_db(conn)
     return conn
 

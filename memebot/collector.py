@@ -471,7 +471,7 @@ class Collector:
 
     TRADE_COINS_PER_CYCLE = 100
     TRADE_SIG_LIMIT = 8
-    TRADE_TX_PER_COIN = 2
+    TRADE_TX_PER_COIN = 4
     TRADE_INTERVAL_S = 120.0  # backfill trades en tâche à part : ne bloque JAMAIS le cycle de polling
 
     async def _trades_loop(self) -> None:

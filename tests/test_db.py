@@ -14,6 +14,23 @@ class TestDb(unittest.TestCase):
         self.conn.close()
         self.tmp.cleanup()
 
+    def test_connect_autorise_les_threads_et_busy_timeout(self):
+        # la boucle de backfill trades tourne en thread (asyncio.to_thread) : la connexion
+        # ne doit pas planter en cross-thread, et doit attendre si verrouillée
+        import sqlite3
+        self.assertGreaterEqual(sqlite3.threadsafety, 1)
+        self.assertEqual(self.conn.execute("PRAGMA busy_timeout").fetchone()[0], 5000)
+
+        def write_from_thread():
+            db.set_meta(self.conn, "from_thread", 1)
+
+        import threading
+        t = threading.Thread(target=write_from_thread)
+        t.start()
+        t.join(timeout=5)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(db.get_meta(self.conn, "from_thread"), "1")
+
     def test_meta_roundtrip(self):
         self.assertIsNone(db.get_meta(self.conn, "owner_chat_id"))
         db.set_meta(self.conn, "owner_chat_id", 12345)
