@@ -161,6 +161,7 @@ class Collector:
         self._cycle = 0
         self._curve_cycle = 0
         self._no_curve: dict = {}
+        self._last_mcap: dict = {}  # dernière mcap connue par coin (pour prioriser le polling)
         self._sol_price = None
         self._sol_price_ts = 0.0
         self._stop = Path(settings.stop_file)
@@ -292,6 +293,7 @@ class Collector:
                 mcap_usd = float(pair["marketCap"])
                 self.journal.append({"type": "curve_mcap_fallback_dex", "mint": mint,
                                      "mcap_usd": mcap_usd, "ts": ts})
+        self._last_mcap[mint] = mcap_usd  # pour prioriser le prochain polling (seuils proches)
         triggers = self._tracker(mint).update(ts, mcap_usd)
         creator_row = self.conn.execute("SELECT creator FROM coins WHERE mint=?", (mint,)).fetchone()
         creator = creator_row[0] if creator_row else None
@@ -429,11 +431,10 @@ class Collector:
             for (mint,) in self.conn.execute("SELECT mint FROM coins WHERE status='active'").fetchall():
                 db.add_gap(self.conn, mint=mint, start_ts=gap[0], end_ts=gap[1], kind="poll_gap")
             self.journal.append({"type": "gap", "start": gap[0], "end": gap[1], "ts": ts})
-        tracked = [
-            r[0] for r in self.conn.execute(
-                "SELECT mint FROM coins WHERE status='active' ORDER BY created_at"
-            ).fetchall()
-        ]
+        tracked_rows = self.conn.execute(
+            "SELECT mint, created_at FROM coins WHERE status='active' ORDER BY created_at"
+        ).fetchall()
+        tracked = [r[0] for r in tracked_rows]
         tracked_set = set(tracked)
         watch_only = [
             r[0] for r in self.conn.execute(
@@ -441,13 +442,23 @@ class Collector:
             ).fetchall()
             if r[0] not in tracked_set
         ]
-        # round-robin sur les courbes (500 coins/cycle) : avec des milliers de coins actifs,
-        # tout relire à chaque cycle fait dépasser 60 s -> faux trous à chaque cycle
+        # priorité aux coins qui peuvent franchir un seuil bientôt : créés récemment (< 2 h)
+        # ou déjà proches du premier seuil (dernière mcap >= 40 % du seuil) ; le reste en round-robin.
+        # Avec un RPC lent, c'est ça qui garantit de ne pas rater les franchissements de 12k$.
+        first_threshold = min(self.s.mcap_thresholds_usd) if self.s.mcap_thresholds_usd else 12000.0
+        priority = {
+            mint
+            for mint, created in tracked_rows
+            if (created and created >= ts - 7200)
+            or (self._last_mcap.get(mint) or 0.0) >= 0.4 * first_threshold
+        }
+        # round-robin sur le reste : avec des milliers de coins actifs, tout relire à chaque cycle
+        # fait dépasser 60 s -> faux trous à chaque cycle
         start = self._curve_cycle % len(tracked) if tracked else 0
         self._curve_cycle += 1
         subset = (tracked[start:] + tracked[:start])[: self.CURVE_COINS_PER_CYCLE]
         watch_set = set(watch_only)
-        mints = sorted(set(subset) | watch_set)
+        mints = sorted(priority | set(subset) | watch_set)
         curves, failed = fetch_curves_robust(
             self.rpc, mints,
             on_error=lambda exc: self.journal.append({"type": "rpc_batch_error", "error": str(exc), "ts": ts}),

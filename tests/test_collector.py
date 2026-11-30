@@ -500,6 +500,25 @@ class TestPollActive(unittest.TestCase):
         self.assertEqual(n, 5)
         self.assertTrue(any(e.get("type") == "migration_detected_no_curve" for e in journal.events))
 
+    def test_poll_active_priorise_recents_et_proches_du_seuil(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = FakeRpcPoll(curves={})
+        now = 100000.0
+        for i in range(5):
+            db.insert_coin(conn, f"OLD{i}", "C", "C", "cr", now - 10000)  # vieux -> round-robin
+        for i in range(3):
+            db.insert_coin(conn, f"NEW{i}", "C", "C", "cr", now - 60)      # récents -> prioritaires
+        col._last_mcap["OLD0"] = 5000.0  # >= 40 % de 12000 -> prioritaire aussi
+        col.CURVE_COINS_PER_CYCLE = 2
+        asyncio.run(col.poll_active(now))
+        polled = set()
+        for c in col.rpc.calls:
+            polled.update(c)
+        for i in range(3):
+            self.assertIn(f"NEW{i}", polled)  # récents sondés même avec un cap à 2
+        self.assertIn("OLD0", polled)         # proche du seuil sondé aussi
+        self.assertLessEqual(len(polled), 2 + 4)
+
     def test_erreur_rpc_ne_provoque_pas_de_fausse_migration(self):
         # régression : un 429 ne doit PAS être lu comme "courbe disparue = migré"
         class RpcDown:
