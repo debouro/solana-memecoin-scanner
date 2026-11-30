@@ -436,7 +436,7 @@ class Collector:
         except Exception as exc:
             self.journal.append({"type": "post_migration_error", "error": str(exc), "ts": ts})
         self._cycle += 1
-        if self._cycle % 24 == 0:  # trades toutes les ~24 cycles (le RPC public est limité en débit)
+        if self._cycle % 12 == 0:  # backfill trades toutes les ~12 cycles (le flux WS couvre le live)
             self._poll_trades(ts)
 
     TRADE_COINS_PER_CYCLE = 25

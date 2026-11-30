@@ -274,6 +274,23 @@ class TestFetchCurvesRobust(unittest.TestCase):
         self.assertEqual(out, {"a": None, "b": None, "c": None})
 
 
+class TestHandleTrade(unittest.TestCase):
+    def test_ws_trade_event_is_inserted(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        db.insert_coin(conn, "M", "N", "S", "C", 1.0)
+        col.handle_trade({"signature": "sig1", "mint": "M", "txType": "buy", "isBuy": True,
+                          "solAmount": 0.5, "tokenAmount": 1000.0,
+                          "traderPublicKey": "T", "timestamp": 100.0})
+        row = conn.execute(
+            "SELECT side, sol_amount, token_amount, trader FROM trades WHERE signature='sig1' AND mint='M'"
+        ).fetchone()
+        self.assertEqual(tuple(row), ("buy", 0.5, 1000.0, "T"))
+        # doublon (même signature) : pas réinséré
+        col.handle_trade({"signature": "sig1", "mint": "M", "txType": "buy", "isBuy": True})
+        n = conn.execute("SELECT COUNT(*) FROM trades WHERE signature='sig1'").fetchone()[0]
+        self.assertEqual(n, 1)
+
+
 class TestPollActive(unittest.TestCase):
     def test_round_robin_et_migration_si_courbe_disparue(self):
         col, conn, journal = make_collector(FakeDex({}))
