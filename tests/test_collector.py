@@ -1,10 +1,17 @@
+import asyncio
 import sqlite3
 import struct
 import unittest
 from types import SimpleNamespace
 
 from memebot import bonding, db
-from memebot.collector import Collector, backfill_curve_types, next_backoff, route_event
+from memebot.collector import (
+    Collector,
+    backfill_curve_types,
+    fetch_curves_robust,
+    next_backoff,
+    route_event,
+)
 
 
 def make_account(vtr, vsr, rtr, rsr, supply, complete=0):
@@ -83,6 +90,7 @@ def make_collector(dex):
         telegram_bot_token="",
         request_timeout_s=5.0,
         allow_unvalidated_alerts=False,
+        post_migration_offsets_s=(),
     )
     return Collector(s, conn, journal, None, None, dex, FakeGecko()), conn, journal
 
@@ -212,6 +220,59 @@ class TestBackfillCurveTypes(unittest.TestCase):
         self.assertEqual(get("May2"), "mayhem")
         self.assertIsNone(get("Gone"))       # jamais deviné
         self.assertEqual(get("Deja"), "standard")  # inchangé
+
+
+class FakeRpcPoll:
+    def __init__(self, curves=None, fail_big=False):
+        self.curves = curves or {}
+        self.fail_big = fail_big
+        self.calls = []
+
+    def get_bonding_curves(self, mints):
+        self.calls.append(list(mints))
+        if self.fail_big and len(mints) > 10:
+            raise RuntimeError("429 Too Many Requests")
+        return {m: self.curves.get(m) for m in mints}
+
+    def recent_signatures(self, mint, limit=100):
+        return []
+
+
+class TestFetchCurvesRobust(unittest.TestCase):
+    def test_batch_en_echec_est_decoupe_en_sous_batchs(self):
+        raw = make_account(1_073_000_000_000_000, 30_000_000_000,
+                           1_000_000_000_000_000, 0, bonding.STANDARD_SUPPLY_RAW)
+        rpc = FakeRpcPoll(curves={f"m{i}": raw for i in range(25)}, fail_big=True)
+        errors = []
+        out = fetch_curves_robust(rpc, [f"m{i}" for i in range(25)], on_error=errors.append)
+        self.assertEqual(len(out), 25)
+        self.assertTrue(all(v is not None for v in out.values()))
+        self.assertTrue(errors)  # le batch de 100 a échoué puis a été découpé
+
+    def test_echec_total_met_none_sans_perdre_de_mint(self):
+        class AlwaysFail:
+            def get_bonding_curves(self, mints):
+                raise RuntimeError("rpc down")
+
+        out = fetch_curves_robust(AlwaysFail(), ["a", "b", "c"])
+        self.assertEqual(out, {"a": None, "b": None, "c": None})
+
+
+class TestPollActive(unittest.TestCase):
+    def test_round_robin_et_migration_si_courbe_disparue(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = FakeRpcPoll(curves={})  # aucune courbe -> comptes absents
+        for i in range(5):
+            db.insert_coin(conn, f"M{i}", "C", "C", "cr", float(i))
+        col.CURVE_COINS_PER_CYCLE = 2
+        asyncio.run(col.poll_active(100.0))
+        self.assertEqual(sum(len(c) for c in col.rpc.calls), 2)  # round-robin : 2 coins/cycle
+        for k in range(1, 8):
+            asyncio.run(col.poll_active(100.0 + 5 * k))
+        # après 3 lectures sans compte par coin : marqués migrés (migration manquée par le WS)
+        n = conn.execute("SELECT COUNT(*) FROM coins WHERE status='migrated'").fetchone()[0]
+        self.assertEqual(n, 5)
+        self.assertTrue(any(e.get("type") == "migration_detected_no_curve" for e in journal.events))
 
 
 if __name__ == "__main__":

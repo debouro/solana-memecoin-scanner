@@ -169,7 +169,8 @@ def main(argv=None) -> None:
         stats = backfill_curve_types(conn, rpc)
         print(f"Coins à reclasser : {stats['a_traiter']}")
         print(f"  standard : {stats['standard']} · mayhem : {stats['mayhem']} · "
-              f"unknown : {stats['unknown']} · sans compte courbe : {stats['sans_compte']}")
+              f"unknown : {stats['unknown']} · sans compte courbe : {stats['sans_compte']} · "
+              f"erreurs RPC : {stats['erreurs_rpc']}")
         print("Les coins sans compte (migrés/fermés) restent non classés : jamais deviné.")
 
 

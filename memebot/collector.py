@@ -71,7 +71,30 @@ def route_event(event: dict):
     return None
 
 
-def backfill_curve_types(conn, rpc, batch: int = 100) -> dict:
+def fetch_curves_robust(rpc, mints, on_error=None, batch: int = 100, sub: int = 10) -> dict:
+    """getMultipleAccounts par batchs de 100 ; si un batch échoue (429…), on le découpe en
+    sous-batchs de 10 avant de conclure qu'un compte est absent (None)."""
+    out = {}
+    for i in range(0, len(mints), batch):
+        chunk = mints[i : i + batch]
+        try:
+            out.update(rpc.get_bonding_curves(chunk))
+        except Exception as exc:
+            if on_error:
+                on_error(exc)
+            for j in range(0, len(chunk), sub):
+                part = chunk[j : j + sub]
+                try:
+                    out.update(rpc.get_bonding_curves(part))
+                except Exception as exc2:
+                    if on_error:
+                        on_error(exc2)
+                    for m in part:
+                        out[m] = None
+    return out
+
+
+def backfill_curve_types(conn, rpc) -> dict:
     """Reclasse les coins dont le type de courbe est inconnu (collectés avant la preuve « standard »).
 
     Les comptes absents (courbe fermée, ex. migré) restent non classés : jamais deviné.
@@ -82,25 +105,22 @@ def backfill_curve_types(conn, rpc, batch: int = 100) -> dict:
             "SELECT mint FROM coins WHERE curve_type IS NULL OR curve_type='unknown'"
         ).fetchall()
     ]
-    out = {"a_traiter": len(mints), "standard": 0, "mayhem": 0, "unknown": 0, "sans_compte": 0}
-    for i in range(0, len(mints), batch):
-        chunk = mints[i : i + batch]
+    errors = []
+    curves = fetch_curves_robust(rpc, mints, on_error=errors.append)
+    out = {"a_traiter": len(mints), "standard": 0, "mayhem": 0, "unknown": 0,
+           "sans_compte": 0, "erreurs_rpc": len(errors)}
+    for mint in mints:
+        raw = curves.get(mint)
+        if raw is None:
+            out["sans_compte"] += 1
+            continue
         try:
-            curves = rpc.get_bonding_curves(chunk)
-        except Exception:
-            curves = {}
-        for mint in chunk:
-            raw = curves.get(mint)
-            if raw is None:
-                out["sans_compte"] += 1
-                continue
-            try:
-                bc = bonding.parse_bonding_curve(raw)
-            except ValueError:
-                bc = None
-            ctype = bonding.classify_curve(bc) if bc is not None else "unknown"
-            db.set_curve_type(conn, mint, ctype)
-            out[ctype] += 1
+            bc = bonding.parse_bonding_curve(raw)
+        except ValueError:
+            bc = None
+        ctype = bonding.classify_curve(bc) if bc is not None else "unknown"
+        db.set_curve_type(conn, mint, ctype)
+        out[ctype] += 1
     return out
 
 
@@ -118,6 +138,8 @@ class Collector:
         self.gap_detector = GapDetector(settings.gap_threshold_s)
         self._trade_cycle = 0
         self._cycle = 0
+        self._curve_cycle = 0
+        self._no_curve: dict = {}
         self._sol_price = None
         self._sol_price_ts = 0.0
         self._stop = Path(settings.stop_file)
@@ -352,32 +374,50 @@ class Collector:
             self.journal.append({"type": "post_migration_price", "mint": mint, "offset": label,
                                  "price_usd": pair.get("priceUsd"), "ts": at_ts})
 
+    CURVE_COINS_PER_CYCLE = 500  # round-robin : un cycle doit rester sous gap_threshold_s (60 s)
+
     async def poll_active(self, ts: float) -> None:
         gap = self.gap_detector.mark(ts)
         if gap is not None:
             for (mint,) in self.conn.execute("SELECT mint FROM coins WHERE status='active'").fetchall():
                 db.add_gap(self.conn, mint=mint, start_ts=gap[0], end_ts=gap[1], kind="poll_gap")
             self.journal.append({"type": "gap", "start": gap[0], "end": gap[1], "ts": ts})
-        tracked = {r[0] for r in self.conn.execute("SELECT mint FROM coins WHERE status='active'").fetchall()}
+        tracked = [
+            r[0] for r in self.conn.execute(
+                "SELECT mint FROM coins WHERE status='active' ORDER BY created_at"
+            ).fetchall()
+        ]
+        tracked_set = set(tracked)
         watch_only = [
             r[0] for r in self.conn.execute(
                 "SELECT DISTINCT mint FROM watch_alerts WHERE active=1 AND fired_at IS NULL"
             ).fetchall()
-            if r[0] not in tracked
+            if r[0] not in tracked_set
         ]
-        # batch RPC : getMultipleAccounts (100 comptes/appel) au lieu d'un appel par coin
-        mints = sorted(tracked | set(watch_only))
-        curves = {}
-        for i in range(0, len(mints), 100):
-            chunk = mints[i : i + 100]
-            try:
-                curves.update(self.rpc.get_bonding_curves(chunk))
-            except Exception as exc:
-                self.journal.append({"type": "rpc_batch_error", "error": str(exc), "ts": ts})
+        # round-robin sur les courbes (500 coins/cycle) : avec des milliers de coins actifs,
+        # tout relire à chaque cycle fait dépasser 60 s -> faux trous à chaque cycle
+        start = self._curve_cycle % len(tracked) if tracked else 0
+        self._curve_cycle += 1
+        subset = (tracked[start:] + tracked[:start])[: self.CURVE_COINS_PER_CYCLE]
         watch_set = set(watch_only)
+        mints = sorted(set(subset) | watch_set)
+        curves = fetch_curves_robust(
+            self.rpc, mints,
+            on_error=lambda exc: self.journal.append({"type": "rpc_batch_error", "error": str(exc), "ts": ts}),
+        )
         for mint in mints:
+            raw = curves.get(mint)
+            if raw is None and mint in tracked_set:
+                # courbe disparue de façon persistante = migration manquée par le flux WS
+                n = self._no_curve.get(mint, 0) + 1
+                self._no_curve[mint] = n
+                if n >= 3:
+                    db.mark_migrated(self.conn, mint, ts)
+                    self.journal.append({"type": "migration_detected_no_curve", "mint": mint, "ts": ts})
+            else:
+                self._no_curve.pop(mint, None)
             try:
-                self.process_coin(mint, ts, curves.get(mint), dex_fallback=mint in watch_set)
+                self.process_coin(mint, ts, raw, dex_fallback=mint in watch_set)
             except Exception as exc:  # un coin en erreur ne bloque pas les autres
                 self.journal.append({"type": "poll_error", "mint": mint, "error": str(exc), "ts": ts})
         try:
