@@ -25,3 +25,30 @@ class DexScreenerSource:
                 if mint:
                     out[mint] = pair
         return out
+
+    def latest_boosted_mints(self, limit: int = 25) -> list:
+        """Filet de secours : derniers tokens boostés/profilés (liste 'latest').
+
+        Utilisé comme backfill des nouveaux coins quand l'API pump.fun est indisponible.
+        Retourne [{"mint", "name", "symbol"}], uniquement chaîne Solana quand chainId est présent.
+        """
+        out = []
+        for path in ("/token-boosts/latest/v1", "/token-profiles/latest/v1"):
+            try:
+                r = self.session.get(f"{self.base_url}{path}", timeout=self.timeout)
+                r.raise_for_status()
+                data = r.json()
+            except Exception:
+                continue  # un endpoint en panne ne bloque pas l'autre
+            if not isinstance(data, list):
+                continue
+            for item in data:
+                if not isinstance(item, dict):
+                    continue
+                mint = item.get("address") or item.get("mint")
+                chain = item.get("chainId")
+                if mint and chain in (None, "solana"):
+                    out.append({"mint": mint, "name": item.get("name"), "symbol": item.get("symbol")})
+            if len(out) >= limit:
+                break
+        return out[:limit]

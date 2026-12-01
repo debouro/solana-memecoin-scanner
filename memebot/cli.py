@@ -69,7 +69,7 @@ def main(argv=None) -> None:
                 SolanaRpcSource(settings.solana_rpc_urls, settings.pumpfun_program_id, settings.request_timeout_s),
                 DexScreenerSource(settings.dexscreener_base_url, settings.request_timeout_s, settings.dexscreener_max_addresses),
                 CoinGeckoSource(settings.coingecko_base_url, settings.request_timeout_s),
-                PumpFunApiSource(settings.pumpfun_api_url, settings.request_timeout_s),
+                PumpFunApiSource(settings.pumpfun_api_urls, settings.request_timeout_s),
             )
             asyncio.run(collector.run())
         finally:

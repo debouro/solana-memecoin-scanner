@@ -178,5 +178,116 @@ class TestBackfillLoop(unittest.TestCase):
         self.assertIsNotNone(conn.execute("SELECT 1 FROM coins WHERE mint='CATCHUP'").fetchone())
 
 
+class FakeResp:
+    def __init__(self, payload=None, status=200):
+        self.payload = payload
+        self.status = status
+
+    def raise_for_status(self):
+        if self.status >= 400:
+            raise RuntimeError(f"HTTP {self.status}")
+
+    def json(self):
+        return self.payload
+
+
+class FakeSession:
+    """behavior : {url_prefix: FakeResp ou Exception} ; enregistre les appels."""
+
+    def __init__(self, behavior):
+        self.behavior = behavior
+        self.calls = []
+        self.headers = {}
+
+    def get(self, url, params=None, timeout=None):
+        self.calls.append(url)
+        for prefix, resp in self.behavior.items():
+            if url.startswith(prefix):
+                if isinstance(resp, Exception):
+                    raise resp
+                return resp
+        raise RuntimeError(f"HTTP 530 pour {url}")
+
+
+class TestApiFailover(unittest.TestCase):
+    def test_failover_vers_le_second_miroir_si_530(self):
+        from memebot.sources.pumpfun_api import PumpFunApiSource
+        sess = FakeSession({
+            "https://frontend-api.pump.fun": RuntimeError("HTTP 530"),
+            "https://frontend-api-v3.pump.fun": FakeResp([{"mint": "M", "created_timestamp": 1_796_000_000_000}]),
+        })
+        src = PumpFunApiSource(["https://frontend-api.pump.fun", "https://frontend-api-v3.pump.fun"],
+                               session=sess)
+        out = src.latest_coins(limit=10, offset=0)
+        self.assertEqual(out[0]["mint"], "M")
+        self.assertEqual(len(sess.calls), 2)  # les deux miroirs ont été essayés
+
+    def test_tout_down_leve_la_derniere_erreur(self):
+        from memebot.sources.pumpfun_api import PumpFunApiSource
+        sess = FakeSession({})  # tout -> 530
+        src = PumpFunApiSource(["https://a.example", "https://b.example"], session=sess)
+        with self.assertRaises(RuntimeError):
+            src.latest_coins()
+        self.assertEqual(len(sess.calls), 2)
+
+    def test_round_robin_repartit_la_charge(self):
+        from memebot.sources.pumpfun_api import PumpFunApiSource
+        ok = FakeResp([])
+        sess = FakeSession({"https://a.example": ok, "https://b.example": ok})
+        src = PumpFunApiSource(["https://a.example", "https://b.example"], session=sess)
+        src.latest_coins()
+        src.latest_coins()
+        self.assertEqual(sess.calls, ["https://a.example/coins", "https://b.example/coins"])
+
+
+class FakeDexBoosts:
+    def __init__(self, items):
+        self.items = items
+        self.calls = 0
+
+    def latest_boosted_mints(self, limit=25):
+        self.calls += 1
+        return self.items[:limit]
+
+
+class TestBoostsFallback(unittest.TestCase):
+    def test_boosts_inserent_les_mints_inconnus_avec_source_dediee(self):
+        now = 1_796_000_000.0
+        api = FakeApi(pages={})  # API pump.fun down -> latest_coins lève... non : pages vide -> break
+        dex = FakeDexBoosts([{"mint": "B1", "name": "Boost", "symbol": "BST"},
+                             {"mint": "EXIST", "name": "X", "symbol": "X"}])
+        col, conn, journal = make_collector(api)
+        col.dexscreener = dex
+        db.insert_coin(conn, "EXIST", "C", "C", "cr", now - 10)
+        n = col.backfill_new_tokens(now)
+        self.assertEqual(n, 1)
+        row = conn.execute("SELECT created_at FROM coins WHERE mint='B1'").fetchone()
+        self.assertAlmostEqual(row[0], now, places=3)  # created_at = 1ère observation
+        nt = [e for e in journal.events if e.get("type") == "new_token"]
+        self.assertEqual(nt[0]["event"]["source"], "dexscreener_boosts")
+        # 2e passage : plus de doublon
+        self.assertEqual(col.backfill_new_tokens(now), 0)
+
+    def test_boosts_desactives(self):
+        api = FakeApi(pages={})
+        dex = FakeDexBoosts([{"mint": "B1"}])
+        col, conn, journal = make_collector(api, new_token_backfill_boosts=False)
+        col.dexscreener = dex
+        self.assertEqual(col.backfill_new_tokens(1_796_000_000.0), 0)
+        self.assertEqual(dex.calls, 0)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM coins").fetchone()[0], 0)
+
+    def test_boosts_en_erreur_sont_journalises_sans_planter(self):
+        class DexDown:
+            def latest_boosted_mints(self, limit=25):
+                raise RuntimeError("dexscreener down")
+
+        col, conn, journal = make_collector(FakeApi(pages={}))
+        col.dexscreener = DexDown()
+        n = col.backfill_new_tokens(1_796_000_000.0)  # ne lève pas
+        self.assertEqual(n, 0)
+        self.assertTrue(any(e.get("type") == "backfill_boosts_error" for e in journal.events))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -546,9 +546,9 @@ class Collector:
         """
         if self.pumpfun_api is None or not getattr(self.s, "new_token_backfill_enabled", True):
             return 0
-        window = getattr(self.s, "new_token_backfill_window_s", 3600.0)
+        window = getattr(self.s, "new_token_backfill_window_s", 7200.0)
         limit = getattr(self.s, "new_token_backfill_limit", 100)
-        max_pages = getattr(self.s, "new_token_backfill_max_pages", 5)
+        max_pages = getattr(self.s, "new_token_backfill_max_pages", 10)
         n = 0
         for page in range(max_pages):
             coins = self.pumpfun_api.latest_coins(limit=limit, offset=page * limit)
@@ -564,6 +564,28 @@ class Collector:
                 n += 1
             if min(e["timestamp"] for e in events) < ts - window:
                 break  # tri DESC : les pages suivantes seront encore plus vieilles
+        # Filet de secours : tokens boostés DexScreener (l'API pump.fun peut bloquer une IP datacenter
+        # en 530/502). created_at = 1ère observation (pas de timestamp dispo) -> point de décision tardif mais honnête.
+        if getattr(self.s, "new_token_backfill_boosts", True) and self.dexscreener is not None:
+            try:
+                boosts = self.dexscreener.latest_boosted_mints(
+                    limit=getattr(self.s, "new_token_backfill_boosts_limit", 25)
+                )
+            except Exception as exc:
+                self.journal.append({"type": "backfill_boosts_error", "error": str(exc), "ts": ts})
+                boosts = []
+            for b in boosts:
+                mint = b.get("mint")
+                if not mint:
+                    continue
+                if self.conn.execute("SELECT 1 FROM coins WHERE mint=?", (mint,)).fetchone():
+                    continue
+                self.handle_new_token({
+                    "mint": mint, "name": b.get("name"), "symbol": b.get("symbol"),
+                    "traderPublicKey": None, "timestamp": ts, "pool": "pump",
+                    "source": "dexscreener_boosts",
+                })
+                n += 1
         if n:
             self.journal.append({"type": "backfill_new_tokens", "inserted": n, "ts": ts})
         return n

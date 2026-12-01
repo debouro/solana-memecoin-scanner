@@ -11,28 +11,41 @@ import requests
 
 
 class PumpFunApiSource:
-    def __init__(self, base_url: str, timeout_s: float = 15.0, session=None):
-        self.base_url = base_url.rstrip("/")
+    """Plusieurs base URLs possibles : failover + round-robin (si l'une renvoie 530/502, on prend la suivante)."""
+
+    def __init__(self, base_urls, timeout_s: float = 15.0, session=None):
+        if isinstance(base_urls, str):
+            base_urls = [base_urls]
+        self.base_urls = [u.rstrip("/") for u in base_urls if u.strip()]
         self.timeout = timeout_s
         self.session = session or requests.Session()
         self.session.headers.update({"User-Agent": "Mozilla/5.0 (compatible; memebot-paper/1.0)"})
+        self._next = 0
 
     def latest_coins(self, limit: int = 100, offset: int = 0) -> list:
-        """Page de coins triés par date de création décroissante."""
-        r = self.session.get(
-            f"{self.base_url}/coins",
-            params={
-                "offset": offset,
-                "limit": limit,
-                "sort": "created_timestamp",
-                "order": "DESC",
-                "includeNsfw": "true",
-            },
-            timeout=self.timeout,
-        )
-        r.raise_for_status()
-        data = r.json()
-        return data if isinstance(data, list) else []
+        """Page de coins triés par date de création décroissante. Lève la dernière erreur si tout échoue."""
+        last_exc = None
+        for i in range(len(self.base_urls)):
+            base = self.base_urls[(self._next + i) % len(self.base_urls)]
+            try:
+                r = self.session.get(
+                    f"{base}/coins",
+                    params={
+                        "offset": offset,
+                        "limit": limit,
+                        "sort": "created_timestamp",
+                        "order": "DESC",
+                        "includeNsfw": "true",
+                    },
+                    timeout=self.timeout,
+                )
+                r.raise_for_status()
+                data = r.json()
+                self._next = (self._next + i + 1) % len(self.base_urls)  # répartit la charge entre miroirs
+                return data if isinstance(data, list) else []
+            except Exception as exc:  # 530/502/timeout sur ce miroir -> on essaie le suivant
+                last_exc = exc
+        raise last_exc
 
 
 def coin_to_event(coin: dict) -> dict:
