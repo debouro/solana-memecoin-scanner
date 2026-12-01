@@ -424,6 +424,7 @@ class Collector:
                                  "price_usd": pair.get("priceUsd"), "ts": at_ts})
 
     CURVE_COINS_PER_CYCLE = 250  # round-robin : un cycle doit rester sous gap_threshold_s (60 s)
+    CURVE_PRIORITY_CAP = 200     # plafond des coins prioritaires (jeunes < 2 h / proches du seuil) par cycle
 
     async def poll_active(self, ts: float) -> None:
         gap = self.gap_detector.mark(ts)
@@ -446,12 +447,15 @@ class Collector:
         # ou déjà proches du premier seuil (dernière mcap >= 40 % du seuil) ; le reste en round-robin.
         # Avec un RPC lent, c'est ça qui garantit de ne pas rater les franchissements de 12k$.
         first_threshold = min(self.s.mcap_thresholds_usd) if self.s.mcap_thresholds_usd else 12000.0
-        priority = {
-            mint
-            for mint, created in tracked_rows
-            if (created and created >= ts - 7200)
-            or (self._last_mcap.get(mint) or 0.0) >= 0.4 * first_threshold
-        }
+        created_map = dict(tracked_rows)
+        near = {m for m in tracked if (self._last_mcap.get(m) or 0.0) >= 0.4 * first_threshold}
+        # jeunes d'abord, plafonnés : sinon au début tout est "récent" et le cycle ralentit (>60 s -> faux trous)
+        recent = sorted(
+            (m for m, c in tracked_rows if c and c >= ts - 7200),
+            key=lambda m: created_map[m],
+            reverse=True,
+        )
+        priority = near | set(recent[: self.CURVE_PRIORITY_CAP])
         # round-robin sur le reste : avec des milliers de coins actifs, tout relire à chaque cycle
         # fait dépasser 60 s -> faux trous à chaque cycle
         start = self._curve_cycle % len(tracked) if tracked else 0

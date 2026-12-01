@@ -519,6 +519,24 @@ class TestPollActive(unittest.TestCase):
         self.assertIn("OLD0", polled)         # proche du seuil sondé aussi
         self.assertLessEqual(len(polled), 2 + 4)
 
+    def test_priorite_plafonnee_quand_tout_est_recent(self):
+        # au début de la collecte, tous les coins sont "récents" : le set prioritaire doit être
+        # plafonné (sinon le cycle ralentit -> faux trous)
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = FakeRpcPoll(curves={})
+        now = 100000.0
+        for i in range(10):
+            db.insert_coin(conn, f"R{i}", "C", "C", "cr", now - 60 - i)  # tous récents
+        col.CURVE_COINS_PER_CYCLE = 2
+        col.CURVE_PRIORITY_CAP = 3
+        asyncio.run(col.poll_active(now))
+        polled = set()
+        for c in col.rpc.calls:
+            polled.update(c)
+        self.assertLessEqual(len(polled), 3 + 2)  # cap priorité + round-robin
+        # les plus récents d'abord
+        self.assertIn("R0", polled)
+
     def test_erreur_rpc_ne_provoque_pas_de_fausse_migration(self):
         # régression : un 429 ne doit PAS être lu comme "courbe disparue = migré"
         class RpcDown:
