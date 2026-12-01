@@ -555,9 +555,14 @@ class Collector:
                 self.journal.append({"type": "trade_loop_error", "error": str(exc), "ts": time.time()})
 
     def _poll_trades(self, ts: float) -> None:
-        """Lecture des trades on-chain (round-robin sur les coins actifs, signatures récentes)."""
+        """Lecture des trades on-chain, UNIQUEMENT sur les coins « chauds » (créés < 2 h ou avec un
+        instantané récent) : les vieux coins morts ne produiront plus d'appels getTransaction (429)."""
         rows = self.conn.execute(
-            "SELECT mint, creator FROM coins WHERE status='active' ORDER BY created_at"
+            "SELECT mint, creator FROM coins WHERE status='active' AND ("
+            "  created_at > ?"
+            "  OR mint IN (SELECT DISTINCT mint FROM snapshots WHERE ts > ?)"
+            ") ORDER BY created_at",
+            (ts - 7200, ts - 21600),
         ).fetchall()
         if not rows:
             return

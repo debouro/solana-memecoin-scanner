@@ -276,6 +276,7 @@ class FakeRpcPoll:
         self.fail_big = fail_big
         self.calls = []
         self.sig_calls = 0
+        self.sig_mints = []
 
     def get_bonding_curves(self, mints):
         self.calls.append(list(mints))
@@ -285,6 +286,7 @@ class FakeRpcPoll:
 
     def recent_signatures(self, mint, limit=100):
         self.sig_calls += 1
+        self.sig_mints.append(mint)
         return []
 
 
@@ -532,7 +534,8 @@ class TestPollActive(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         stop = pathlib.Path(tmp.name) / "STOP"
         col, conn, journal = make_collector(FakeDex({}), stop_file=str(stop))
-        db.insert_coin(conn, "T1", "C", "C", "cr", 1.0)
+        import time
+        db.insert_coin(conn, "T1", "C", "C", "cr", time.time() - 60)  # coin "chaud" (créé < 2 h)
         col.rpc = FakeRpcPoll(curves={})
         col.TRADE_INTERVAL_S = 0.05
 
@@ -615,6 +618,34 @@ class TestPollActive(unittest.TestCase):
         n = conn.execute("SELECT COUNT(*) FROM coins WHERE status='migrated'").fetchone()[0]
         self.assertEqual(n, 0)
         self.assertFalse(any(e.get("type") == "migration_detected_no_curve" for e in journal.events))
+
+    def test_poll_trades_ne_sonde_que_les_coins_chauds(self):
+        # régression 429 : les vieux coins morts (>2 h sans snapshot récent) ne doivent plus
+        # recevoir d'appels getSignatures/getTransaction, qui étaient tous rejetés en 429
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = FakeRpcPoll(curves={})
+        now = 1_000_000.0
+        # vieux coin mort : créé il y a > 2 h ET dernier snapshot il y a > 6 h -> PAS chaud
+        db.insert_coin(conn, "OLD_DEAD", "C", "C", "cr", now - 10000)
+        db.insert_snapshot(conn, mint="OLD_DEAD", ts=now - 30000, trigger="mcap_12000",
+                           mcap_usd=12500.0, price_usd=0.00001, holders=50,
+                           top10_weight=0.2, creator_share=0.03)
+        # vieux coin mais snapshot récent (< 6 h) -> chaud
+        db.insert_coin(conn, "OLD_HOT", "C", "C", "cr", now - 10000)
+        db.insert_snapshot(conn, mint="OLD_HOT", ts=now - 60, trigger="mcap_12000",
+                           mcap_usd=12500.0, price_usd=0.00001, holders=50,
+                           top10_weight=0.2, creator_share=0.03)
+        # coin créé il y a < 2 h -> chaud même sans snapshot
+        db.insert_coin(conn, "NEW", "C", "C", "cr", now - 60)
+        # coin récent mais déjà migré -> jamais sondé
+        db.insert_coin(conn, "MIG", "C", "C", "cr", now - 60)
+        db.mark_migrated(conn, "MIG", now - 10)
+        col._poll_trades(now)
+        self.assertNotIn("OLD_DEAD", col.rpc.sig_mints)
+        self.assertIn("OLD_HOT", col.rpc.sig_mints)
+        self.assertIn("NEW", col.rpc.sig_mints)
+        self.assertNotIn("MIG", col.rpc.sig_mints)
+        self.assertEqual(sorted(col.rpc.sig_mints), ["NEW", "OLD_HOT"])
 
 
 if __name__ == "__main__":
