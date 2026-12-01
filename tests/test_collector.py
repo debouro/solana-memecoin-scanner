@@ -389,6 +389,46 @@ class TestHandleNewToken(unittest.TestCase):
         self.assertEqual(ctype, "mayhem")
 
 
+class TestWsTradeLoopFiltrageEtBatch(unittest.TestCase):
+    def test_filtre_les_mints_non_suivis_et_commit_par_lot(self):
+        import pathlib
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        stop = pathlib.Path(tmp.name) / "STOP"
+        col, conn, journal = make_collector(FakeDex({}), stop_file=str(stop))
+        col.pumpportal = FakePortal([
+            {"txType": "buy", "mint": "SUIVI", "signature": "s1", "isBuy": True,
+             "solAmount": 1.0, "traderPublicKey": "T", "timestamp": 5.0},
+            {"txType": "buy", "mint": "INCONNU", "signature": "s2", "isBuy": True,
+             "solAmount": 9.0, "traderPublicKey": "X", "timestamp": 6.0},
+        ])
+        col._tracked_mints = {"SUIVI"}
+
+        async def run():
+            task = asyncio.create_task(col._ws_trade_loop())
+            await asyncio.sleep(0.2)
+            stop.touch()
+            await asyncio.wait_for(task, timeout=5)
+
+        asyncio.run(run())
+        n = conn.execute("SELECT COUNT(*) FROM trades").fetchone()[0]
+        self.assertEqual(n, 1)  # seul le mint suivi est inséré
+        row = conn.execute("SELECT mint FROM trades").fetchone()
+        self.assertEqual(row[0], "SUIVI")
+        # pas de journal par trade, mais un résumé de lot
+        self.assertFalse(any(e.get("type") == "trade" for e in journal.events))
+        self.assertTrue(any(e.get("type") == "ws_trade_batch" for e in journal.events))
+
+
+class TestRss(unittest.TestCase):
+    def test_rss_mb_lit_proc(self):
+        from memebot.collector import _rss_mb
+        rss = _rss_mb()
+        if rss is not None:  # Linux
+            self.assertGreater(rss, 1.0)
+
+
 class TestHandleTrade(unittest.TestCase):
     def test_ws_trade_event_is_inserted(self):
         col, conn, journal = make_collector(FakeDex({}))
@@ -439,6 +479,7 @@ class TestWsLoops(unittest.TestCase):
              "solAmount": 1.0, "traderPublicKey": "T", "timestamp": 5.0},
             {"txType": "sell", "mint": "M", "signature": "s2", "isBuy": False, "timestamp": 6.0},
         ])
+        col._tracked_mints = {"M"}
 
         async def run():
             task = asyncio.create_task(col._ws_trade_loop())

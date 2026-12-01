@@ -38,6 +38,13 @@ class TestDb(unittest.TestCase):
         db.set_meta(self.conn, "owner_chat_id", 999)
         self.assertEqual(db.get_meta(self.conn, "owner_chat_id"), "999")
 
+    def test_insert_trade_sans_commit_visible_pour_la_connexion_courante(self):
+        kwargs = dict(signature="sX", mint="m", ts=1.0, side="buy", sol_amount=1.0,
+                      token_amount=1.0, trader="T")
+        self.assertTrue(db.insert_trade(self.conn, commit=False, **kwargs))
+        self.assertEqual(db.counts(self.conn)["trades"], 1)  # visible (même connexion)
+        self.conn.commit()  # commit groupé ensuite
+
     def test_trade_dedup_by_signature(self):
         kwargs = dict(signature="sig1", mint="mintA", ts=1.0, side="buy", sol_amount=1.0,
                       token_amount=100.0, trader="T")

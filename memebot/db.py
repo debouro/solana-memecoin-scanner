@@ -149,14 +149,16 @@ def insert_coin(conn, mint, name, symbol, creator, created_at, curve_type=None, 
     conn.commit()
 
 
-def insert_trade(conn, *, signature, mint, ts, side, sol_amount, token_amount, trader, is_creator=0, is_bundle=0) -> bool:
-    """Retourne True si la ligne est insérée, False si c'est un doublon (dédup par signature)."""
+def insert_trade(conn, *, signature, mint, ts, side, sol_amount, token_amount, trader, is_creator=0, is_bundle=0, commit: bool = True) -> bool:
+    """Retourne True si la ligne est insérée, False si c'est un doublon (dédup par signature).
+    commit=False permet de grouper les commits (flux WS à haut débit : 1 commit par lot)."""
     cur = conn.execute(
         "INSERT OR IGNORE INTO trades(signature, mint, ts, side, sol_amount, token_amount, trader, is_creator, is_bundle) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (signature, mint, ts, side, sol_amount, token_amount, trader, int(is_creator), int(is_bundle)),
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     return cur.rowcount > 0
 
 

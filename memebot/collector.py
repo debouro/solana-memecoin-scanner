@@ -71,6 +71,18 @@ def route_event(event: dict):
     return None
 
 
+def _rss_mb():
+    """Mémoire RSS du processus en Mo (Linux), None sinon — sonde anti-OOM."""
+    try:
+        with open("/proc/self/status") as fh:
+            for line in fh:
+                if line.startswith("VmRSS"):
+                    return int(line.split()[1]) / 1024.0
+    except OSError:
+        return None
+    return None
+
+
 def fetch_curves_robust(rpc, mints, on_error=None, batch: int = 100, sub: int = 10, max_workers: int = 8):
     """getMultipleAccounts par batchs de 100, appelés EN PARALLÈLE (moins de latence cumulée,
     donc des cycles plus courts et moins de risques de dépasser le seuil de trou).
@@ -175,6 +187,8 @@ class Collector:
         self._curve_cycle = 0
         self._no_curve: dict = {}
         self._last_mcap: dict = {}  # dernière mcap connue par coin (pour prioriser le polling)
+        self._tracked_mints: set = set()  # coins suivis (filtre du flux WS trades)
+        self._rss_last = 0.0
         self._sol_price = None
         self._sol_price_ts = 0.0
         self._stop = Path(settings.stop_file)
@@ -227,7 +241,7 @@ class Collector:
             db.set_curve_type(self.conn, mint, curve_type)  # prioritaire sur la preuve courbe
         self.journal.append({"type": "new_token", "mint": mint, "event": event})
 
-    def handle_trade(self, event: dict) -> bool:
+    def handle_trade(self, event: dict, journal: bool = True) -> bool:
         mint = event.get("mint")
         signature = event.get("signature")
         if not mint or not signature:
@@ -241,10 +255,23 @@ class Collector:
             sol_amount=event.get("solAmount"),
             token_amount=event.get("tokenAmount"),
             trader=event.get("traderPublicKey"),
+            commit=False,  # commit groupé par _flush_trades (borne la pression disque/mémoire)
         )
-        if inserted:
+        if inserted and journal:
             self.journal.append({"type": "trade", "mint": mint, "event": event})
         return inserted
+
+    def _flush_trades(self, events) -> int:
+        """Insère un lot de trades WS en UNE transaction (1 seul commit) et journalise le lot."""
+        n = 0
+        for ev in events:
+            if self.handle_trade(ev, journal=False):
+                n += 1
+        self.conn.commit()
+        if n:
+            self.journal.append({"type": "ws_trade_batch", "events": len(events),
+                                 "inserted": n, "ts": time.time()})
+        return n
 
     def handle_migration(self, event: dict) -> None:
         mint = event.get("mint")
@@ -475,7 +502,12 @@ class Collector:
         self._curve_cycle += 1
         subset = (tracked[start:] + tracked[:start])[: self.CURVE_COINS_PER_CYCLE]
         watch_set = set(watch_only)
+        self._tracked_mints = set(tracked) | watch_set
         mints = sorted(priority | set(subset) | watch_set)
+        rss = _rss_mb()
+        if rss and ts - self._rss_last > 60:
+            self._rss_last = ts
+            self.journal.append({"type": "rss_mb", "mb": round(rss, 1), "ts": ts})
         curves, failed = fetch_curves_robust(
             self.rpc, mints,
             on_error=lambda exc: self.journal.append({"type": "rpc_batch_error", "error": str(exc), "ts": ts}),
@@ -503,9 +535,9 @@ class Collector:
             self.journal.append({"type": "post_migration_error", "error": str(exc), "ts": ts})
         self._cycle += 1
 
-    TRADE_COINS_PER_CYCLE = 100
+    TRADE_COINS_PER_CYCLE = 50
     TRADE_SIG_LIMIT = 8
-    TRADE_TX_PER_COIN = 4
+    TRADE_TX_PER_COIN = 2
     TRADE_INTERVAL_S = 120.0  # backfill trades en tâche à part : ne bloque JAMAIS le cycle de polling
 
     async def _trades_loop(self) -> None:
@@ -567,9 +599,10 @@ class Collector:
                         self.conn, signature=sig, mint=mint, ts=tx.get("blockTime") or ts,
                         side=t["side"], sol_amount=t["sol_amount"], token_amount=t["token_amount"],
                         trader=t["trader"], is_creator=int(t["trader"] == creator),
-                        is_bundle=int(t["is_bundle"]),
+                        is_bundle=int(t["is_bundle"]), commit=False,  # 1 commit par sweep
                     ):
                         total_inserted += 1
+        self.conn.commit()
         self.journal.append({"type": "trade_poll_summary", "coins": len(subset), "sigs": total_sigs,
                              "new": total_new, "inserted": total_inserted, "ts": ts})
 
@@ -609,24 +642,37 @@ class Collector:
                 backoff = next_backoff(backoff)
 
     async def _ws_trade_loop(self) -> None:
-        """Flux trades sur une connexion dédiée : volume élevé, ne doit pas faire tomber le flux tokens."""
+        """Flux trades sur une connexion dédiée : volume élevé, ne doit pas faire tomber le flux tokens.
+
+        Bornes mémoire : on ne garde que les trades des coins suivis (filtrés), et les inserts
+        sont groupés par lots de 100 (1 commit par lot au lieu d'un commit par trade)."""
         backoff = 1.0
         n_events = n_trades = 0
         last_stats = time.time()
+        pending = []
         while not self._stop.exists():
             try:
                 async for event in self.pumpportal.subscribe(topics=("subscribeTrade",)):
                     if self._stop.exists():
                         break
                     n_events += 1
-                    if route_event(event) == "trade" and self.handle_trade(event):
-                        n_trades += 1
+                    mint = event.get("mint")
+                    if mint not in self._tracked_mints:
+                        continue  # coin non suivi : on ignore (sinon le flux global ferait exploser la mémoire)
+                    if route_event(event) == "trade":
+                        pending.append(event)
+                        if len(pending) >= 100:
+                            n_trades += self._flush_trades(pending)
+                            pending.clear()
                     now = time.time()
                     if now - last_stats >= 60:
                         self.journal.append({"type": "ws_stats", "stream": "trades",
                                              "events": n_events, "inserted": n_trades, "ts": now})
                         n_events = n_trades = 0
                         last_stats = now
+                if pending:
+                    n_trades += self._flush_trades(pending)
+                    pending.clear()
                 backoff = 1.0
                 await asyncio.sleep(1.0)
             except Exception as exc:
