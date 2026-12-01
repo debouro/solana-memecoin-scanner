@@ -65,32 +65,50 @@ def pending_restarts(conn, now=None, window_s=300.0) -> dict:
     return out
 
 
+def _run_group(cmd, cwd, timeout_s, env=None):
+    """subprocess avec timeout + KILL DU GROUPE DE PROCESSUS entier (start_new_session).
+
+    Pourquoi : subprocess.run(timeout=...) ne tue que le fils direct ; si git (ou pip) a lancé
+    des enfants (git fetch, git-remote-https, helper de credentials qui attend un prompt),
+    communicate() bloque indéfiniment sur les pipes tenus par ces enfants -> /maj bloqué 30 min.
+    Ici : stdin=DEVNULL + GIT_TERMINAL_PROMPT=0 (jamais de prompt interactif) et killpg sur timeout.
+    Retourne (ok, sortie combinée).
+    """
+    run_env = dict(env if env is not None else os.environ)
+    run_env.setdefault("GIT_TERMINAL_PROMPT", "0")
+    proc = subprocess.Popen(
+        cmd, cwd=str(cwd), stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        start_new_session=True, env=run_env,  # proc.pid == pgid du groupe
+    )
+    try:
+        out, _ = proc.communicate(timeout=timeout_s)
+        return proc.returncode == 0, (out or "").strip()
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)  # tue git + fetch + remote-https + helpers
+        except (ProcessLookupError, PermissionError):
+            pass
+        out, _ = proc.communicate()  # les pipes se ferment une fois tout le groupe mort
+        return False, f"timeout après {timeout_s}s (groupe de processus tué)\n{(out or '').strip()}"
+
+
 def pip_install(project_dir, timeout_s=300):
     """pip install -r requirements.txt (met à jour les dépendances après un /maj). Retourne (ok, sortie)."""
     import sys
 
-    try:
-        r = subprocess.run(
-            [sys.executable, "-m", "pip", "install", "-q", "-r", "requirements.txt"],
-            cwd=str(project_dir), capture_output=True, text=True, timeout=timeout_s,
-        )
-    except Exception as exc:
-        return False, f"{type(exc).__name__}: {exc}"
-    out = (r.stdout + "\n" + r.stderr).strip()
-    return r.returncode == 0, out
+    return _run_group(
+        [sys.executable, "-m", "pip", "install", "-q", "-r", "requirements.txt"],
+        project_dir, timeout_s,
+    )
 
 
 def git_pull(project_dir, timeout_s=60):
-    """git pull --ff-only. Retourne (ok, sortie combinée)."""
-    try:
-        r = subprocess.run(
-            ["git", "pull", "--ff-only"],
-            cwd=str(project_dir), capture_output=True, text=True, timeout=timeout_s,
-        )
-    except Exception as exc:
-        return False, f"{type(exc).__name__}: {exc}"
-    out = (r.stdout + "\n" + r.stderr).strip()
-    return r.returncode == 0, out
+    """git pull --ff-only, sans prompt possible (credential.helper vide) et kill du groupe sur timeout."""
+    return _run_group(
+        ["git", "-c", "credential.helper=", "pull", "--ff-only"],
+        project_dir, timeout_s,
+    )
 
 
 def certifi_env(base_env=None):
@@ -187,8 +205,11 @@ def collecteur_state(conn, project_dir, now=None, grace_s=120.0, lock_file="meme
     from . import db
 
     now = time.time() if now is None else now
-    if (Path(project_dir) / lock_file).exists():
-        return "running"
+    lock = Path(project_dir) / lock_file
+    if lock.exists() and lock_pid_alive(lock):
+        return "running"  # verrou présent ET pid vivant
+    # verrou présent mais pid mort (processus tué ex: SIGKILL) = PAS actif : on ne doit pas
+    # afficher un faux 🟢 pendant des heures
     for key in ("last_restart_collecteur", "last_stop_collecteur"):
         raw = db.get_meta(conn, key)
         if raw:

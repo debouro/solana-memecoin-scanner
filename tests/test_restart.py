@@ -29,6 +29,38 @@ class TestRestart(unittest.TestCase):
             lock.unlink()
             self.assertTrue(restart.wait_lock_release(lock, timeout_s=1.0, step_s=0.05))
 
+    def test_run_group_ok(self):
+        ok, out = restart._run_group(["/bin/sh", "-c", "echo hello-group"], "/tmp", 10)
+        self.assertTrue(ok)
+        self.assertIn("hello-group", out)
+
+    def test_run_group_timeout_tue_tout_le_groupe(self):
+        # régression /maj bloqué 30 min : un fils + un petit-fils bloqués doivent être tués
+        with tempfile.TemporaryDirectory() as tmp:
+            t0 = time.time()
+            ok, out = restart._run_group(
+                ["/bin/sh", "-c", "sleep 60 & sleep 60"], tmp, 1,
+            )
+            elapsed = time.time() - t0
+            self.assertFalse(ok)
+            self.assertIn("timeout", out)
+            self.assertLess(elapsed, 10)  # ne bloque PAS 60 s
+            # plus aucun sleep 60 restant (le groupe entier a été tué)
+            r = subprocess.run(["/bin/sh", "-c", "ps -eo args | grep '[s]leep 60' || true"],
+                               capture_output=True, text=True)
+            self.assertEqual(r.stdout.strip(), "")
+
+    def test_collecteur_state_verrou_perime_pas_running(self):
+        # régression faux 🟢 : verrou présent mais pid mort -> PAS "running"
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = db.connect(Path(tmp) / "t.db")
+            lock = Path(tmp) / "memebot.lock"
+            lock.write_text("4000000")  # pid inexistant
+            self.assertEqual(restart.collecteur_state(conn, tmp, now=1_000_000.0), "down")
+            lock.write_text(str(__import__("os").getpid()))  # pid vivant (ce test)
+            self.assertEqual(restart.collecteur_state(conn, tmp, now=1_000_000.0), "running")
+            conn.close()
+
 
 class TestPendingRestarts(unittest.TestCase):
     def setUp(self):
@@ -181,9 +213,15 @@ class TestCollecteurState(unittest.TestCase):
         self.conn.close()
         self.tmp.cleanup()
 
-    def test_running_when_lock_present(self):
-        (self.dir / "memebot.lock").touch()
+    def test_running_when_lock_present_and_pid_alive(self):
+        import os
+        (self.dir / "memebot.lock").write_text(str(os.getpid()))  # pid vivant (ce test)
         self.assertEqual(restart.collecteur_state(self.conn, self.dir, now=self.now), "running")
+
+    def test_stale_lock_dead_pid_is_not_running(self):
+        # régression faux 🟢 : verrou présent mais processus mort -> down (pas "running")
+        (self.dir / "memebot.lock").write_text("4000000")
+        self.assertEqual(restart.collecteur_state(self.conn, self.dir, now=self.now), "down")
 
     def test_down_without_lock_and_without_recent_meta(self):
         self.assertEqual(restart.collecteur_state(self.conn, self.dir, now=self.now), "down")

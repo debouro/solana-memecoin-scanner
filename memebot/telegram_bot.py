@@ -68,7 +68,7 @@ def build_application(settings, conn):
             return
         c = counts(conn)
         state = restart_mod.collecteur_state(conn, restart_mod.PROJECT_DIR)
-        etat = {"running": "actif (verrou présent)", "restarting": "redémarrage en cours…", "down": "ARRÊTÉ"}[state]
+        etat = {"running": "actif (verrou présent, pid vivant)", "restarting": "redémarrage en cours…", "down": "ARRÊTÉ"}[state]
         await update.message.reply_text(
             f"Collecteur : {restart_mod.state_emoji(state)} {etat}\n"
             "Compteurs :\n" + "\n".join(f"- {k}: {v}" for k, v in c.items())
