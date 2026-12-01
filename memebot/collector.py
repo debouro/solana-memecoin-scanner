@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import alerter, bonding, db, holders, txparse, watch
 from .paper_guard import assert_paper_mode
+from .sources.pumpfun_api import coin_to_event
 from .tracker import CoinTracker, GapDetector
 
 
@@ -171,7 +172,7 @@ def backfill_curve_types(conn, rpc) -> dict:
 
 
 class Collector:
-    def __init__(self, settings, conn, journal, pumpportal, rpc, dexscreener, coingecko):
+    def __init__(self, settings, conn, journal, pumpportal, rpc, dexscreener, coingecko, pumpfun_api=None):
         assert_paper_mode(settings)
         self.s = settings
         self.conn = conn
@@ -180,6 +181,7 @@ class Collector:
         self.rpc = rpc
         self.dexscreener = dexscreener
         self.coingecko = coingecko
+        self.pumpfun_api = pumpfun_api  # backfill HTTP des nouveaux coins (panne WS PumpPortal)
         self.trackers: dict = {}
         self.gap_detector = GapDetector(settings.gap_threshold_s)
         self._trade_cycle = 0
@@ -535,6 +537,49 @@ class Collector:
             self.journal.append({"type": "post_migration_error", "error": str(exc), "ts": ts})
         self._cycle += 1
 
+    def backfill_new_tokens(self, ts: float) -> int:
+        """Backfill HTTP des nouveaux coins via l'API frontend de pump.fun (fenêtre glissante).
+
+        Rattrape les créations manquées quand le flux WS PumpPortal est down (HTTP 502) :
+        on page les derniers coins créés jusqu'à sortir de la fenêtre, on insère uniquement
+        ceux inconnus de la base (INSERT OR IGNORE -> idempotent, pas de doublon avec le WS).
+        """
+        if self.pumpfun_api is None or not getattr(self.s, "new_token_backfill_enabled", True):
+            return 0
+        window = getattr(self.s, "new_token_backfill_window_s", 3600.0)
+        limit = getattr(self.s, "new_token_backfill_limit", 100)
+        max_pages = getattr(self.s, "new_token_backfill_max_pages", 5)
+        n = 0
+        for page in range(max_pages):
+            coins = self.pumpfun_api.latest_coins(limit=limit, offset=page * limit)
+            if not coins:
+                break
+            events = [coin_to_event(c) for c in coins]
+            for ev in events:
+                if not ev["mint"] or ev["timestamp"] < ts - window:
+                    continue  # hors fenêtre : jamais inséré en masse
+                if self.conn.execute("SELECT 1 FROM coins WHERE mint=?", (ev["mint"],)).fetchone():
+                    continue  # déjà connu (WS ou backfill précédent)
+                self.handle_new_token(ev)
+                n += 1
+            if min(e["timestamp"] for e in events) < ts - window:
+                break  # tri DESC : les pages suivantes seront encore plus vieilles
+        if n:
+            self.journal.append({"type": "backfill_new_tokens", "inserted": n, "ts": ts})
+        return n
+
+    async def _backfill_loop(self) -> None:
+        """Backfill HTTP des nouveaux coins en tâche à part : ne bloque JAMAIS le cycle de polling."""
+        interval = getattr(self.s, "new_token_backfill_interval_s", 60.0)
+        while not self._stop.exists():
+            await asyncio.sleep(interval)
+            if self._stop.exists():
+                break
+            try:
+                await asyncio.to_thread(self.backfill_new_tokens, time.time())
+            except Exception as exc:  # API down : on journalise, on réessaiera au prochain cycle
+                self.journal.append({"type": "backfill_error", "error": str(exc), "ts": time.time()})
+
     TRADE_COINS_PER_CYCLE = 50
     TRADE_SIG_LIMIT = 8
     TRADE_TX_PER_COIN = 2
@@ -696,18 +741,20 @@ class Collector:
             await asyncio.sleep(self.s.poll_interval_s)
 
     async def run(self) -> None:
-        ws_task = asyncio.create_task(self._ws_loop())
-        ws_trade_task = asyncio.create_task(self._ws_trade_loop())
-        poll_task = asyncio.create_task(self._poll_loop())
-        trades_task = asyncio.create_task(self._trades_loop())
+        tasks = [
+            asyncio.create_task(self._ws_loop()),
+            asyncio.create_task(self._ws_trade_loop()),
+            asyncio.create_task(self._poll_loop()),
+            asyncio.create_task(self._trades_loop()),
+        ]
+        if self.pumpfun_api is not None and getattr(self.s, "new_token_backfill_enabled", True):
+            tasks.append(asyncio.create_task(self._backfill_loop()))
 
         async def watch_stop():
             # STOP doit être honoré même si une boucle WS est bloquée sans événement entrant
             while not self._stop.exists():
                 await asyncio.sleep(1.0)
-            ws_task.cancel()
-            ws_trade_task.cancel()
-            poll_task.cancel()
-            trades_task.cancel()
+            for t in tasks:
+                t.cancel()
 
-        await asyncio.gather(ws_task, ws_trade_task, poll_task, trades_task, watch_stop(), return_exceptions=True)
+        await asyncio.gather(*tasks, watch_stop(), return_exceptions=True)

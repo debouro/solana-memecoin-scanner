@@ -97,3 +97,20 @@ pgrep -af memebot || echo "aucun processus memebot sur le Mac"
 - Le token BotFather vit uniquement dans `.env` (chmod 600, jamais commité).
 - Si le token a fuité (chat, capture) : BotFather → `/mybots` → API Token → **Revoke**, puis nouveau token dans `.env` + `sudo systemctl restart memebot-bot memebot-collect`.
 - `PAPER_ONLY=1` : le bot n'achète jamais rien. Pas de conseil financier.
+
+## Backfill HTTP des nouveaux coins (panne WS PumpPortal)
+
+Si PumpPortal renvoie des `HTTP 502` (panne de leur côté), le flux WebSocket des créations est mort :
+le collecteur réessaie tout seul, mais en attendant, un **backfill HTTP** interroge l'API publique du
+frontend pump.fun (`frontend-api.pump.fun/coins`, tri création DESC) toutes les 60 s et insère les
+coins inconnus de la base (idempotent : aucun doublon quand le WS reviendra). Désactivable avec
+`NEW_TOKEN_BACKFILL=0` dans `.env`.
+
+Vérifier que le backfill tourne et rattrape la panne :
+
+```bash
+zcat journal/*.jsonl.gz | grep -E 'backfill_new_tokens|backfill_error' | tail -5
+sqlite3 memebot.db "SELECT COUNT(*) AS total, CAST(strftime('%s','now')-MAX(created_at) AS INT) AS age_dernier_coin_s FROM coins"
+```
+
+`age_dernier_coin_s` doit retomber sous ~120 s même pendant une panne WS (`ws_error ... HTTP 502`).

@@ -82,6 +82,14 @@ class Settings:
         if u.strip()
     )
     pumpportal_ws_url: str = _env_str("PUMPPORTAL_WS_URL", "wss://pumpportal.fun/api/data")
+    pumpfun_api_url: str = _env_str("PUMPFUN_API_URL", "https://frontend-api.pump.fun")
+    # Backfill HTTP des nouveaux coins via l'API frontend de pump.fun : rattrape les créations
+    # manquées pendant une panne du WS PumpPortal (HTTP 502). NEW_TOKEN_BACKFILL=0 pour désactiver.
+    new_token_backfill_enabled: bool = _env_bool("NEW_TOKEN_BACKFILL", True)
+    new_token_backfill_interval_s: float = _env_float("NEW_TOKEN_BACKFILL_INTERVAL_S", 60.0)
+    new_token_backfill_window_s: float = _env_float("NEW_TOKEN_BACKFILL_WINDOW_S", 3600.0)
+    new_token_backfill_limit: int = _env_int("NEW_TOKEN_BACKFILL_LIMIT", 100)
+    new_token_backfill_max_pages: int = _env_int("NEW_TOKEN_BACKFILL_MAX_PAGES", 5)
     dexscreener_base_url: str = _env_str("DEXSCREENER_BASE_URL", "https://api.dexscreener.com")
     coingecko_base_url: str = _env_str("COINGECKO_BASE_URL", "https://api.coingecko.com/api/v3")
 
