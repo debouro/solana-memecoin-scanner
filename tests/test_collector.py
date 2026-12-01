@@ -277,6 +277,9 @@ class FakeRpcPoll:
         self.calls = []
         self.sig_calls = 0
         self.sig_mints = []
+        self.sig_until = []          # curseur `until` de chaque appel (None = page récente)
+        self.sig_pages = {}          # {mint: {"__recent__"|until: [sigs]}}
+        self.tx_calls = []
 
     def get_bonding_curves(self, mints):
         self.calls.append(list(mints))
@@ -284,10 +287,16 @@ class FakeRpcPoll:
             raise RuntimeError("429 Too Many Requests")
         return {m: self.curves.get(m) for m in mints}
 
-    def recent_signatures(self, mint, limit=100):
+    def recent_signatures(self, mint, limit=100, until=None):
         self.sig_calls += 1
         self.sig_mints.append(mint)
-        return []
+        self.sig_until.append(until)
+        pages = self.sig_pages.get(mint, {})
+        return list(pages.get(until if until else "__recent__", []))
+
+    def get_transaction(self, sig):
+        self.tx_calls.append(sig)
+        return None  # pas de tx -> rien d'inséré, mais l'appel est tracé
 
 
 class TestFetchCurvesRobust(unittest.TestCase):
@@ -646,6 +655,48 @@ class TestPollActive(unittest.TestCase):
         self.assertIn("NEW", col.rpc.sig_mints)
         self.assertNotIn("MIG", col.rpc.sig_mints)
         self.assertEqual(sorted(col.rpc.sig_mints), ["NEW", "OLD_HOT"])
+
+    def test_poll_trades_freshest_first(self):
+        # avec un seul coin sondé par sweep, c'est le PLUS RÉCENT qui doit passer (tri DESC)
+        import time
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = FakeRpcPoll(curves={})
+        now = time.time()
+        db.insert_coin(conn, "OLD", "C", "C", "cr", now - 10000)
+        db.insert_snapshot(conn, mint="OLD", ts=now - 60, trigger="mcap_12000",
+                           mcap_usd=12500.0, price_usd=0.00001, holders=50,
+                           top10_weight=0.2, creator_share=0.03)  # chaud via snapshot
+        db.insert_coin(conn, "NEW", "C", "C", "cr", now - 60)
+        col.TRADE_COINS_PER_CYCLE = 1
+        col._poll_trades(now)
+        self.assertEqual(col.rpc.sig_mints, ["NEW"])
+
+    def test_poll_trades_walks_back_history_with_until_cursor(self):
+        # régression perte de trades de lancement : même sondé tard, on remonte l'historique (until)
+        import time
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = FakeRpcPoll(curves={})
+        now = time.time()
+        db.insert_coin(conn, "HOT", "C", "C", "cr", now - 60)
+        col.rpc.sig_pages = {"HOT": {
+            "__recent__": ["s4", "s3"],
+            "s3": ["s2", "s1"],
+            "s1": ["s0"],
+        }}
+        col.TRADE_SIG_LIMIT = 2
+        col._poll_trades(now)          # sweep 1 : page récente, curseur posé sur s3
+        col._poll_trades(now + 120)    # sweep 2 : remonte jusqu'à s3 -> s2, s1
+        col._poll_trades(now + 240)    # sweep 3 : remonte jusqu'à s1 -> s0, page partielle -> done
+        col._poll_trades(now + 360)    # sweep 4 : historique épuisé -> plus d'appel until
+        self.assertIn("s3", col.rpc.sig_until)
+        self.assertIn("s1", col.rpc.sig_until)
+        self.assertEqual(col.rpc.sig_until.count(None), 4)  # 4 pages récentes, 2 pages until
+        self.assertEqual(db.get_meta(conn, "tsig_HOT"), "s0")
+        self.assertEqual(db.get_meta(conn, "tsigdone_HOT"), "1")
+        self.assertEqual(sorted(set(col.rpc.tx_calls)), ["s0", "s1", "s2", "s3", "s4"])
+        summary = [e for e in journal.events if e.get("type") == "trade_poll_summary"]
+        self.assertEqual(summary[-2]["walked"], 1)  # sweep 3 remonte jusqu'à s0 (page partielle -> done)
+        self.assertEqual(summary[-1]["walked"], 0)  # sweep 4 : historique épuisé, plus rien à remonter
 
 
 if __name__ == "__main__":

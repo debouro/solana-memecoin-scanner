@@ -621,14 +621,47 @@ class Collector:
             except Exception as exc:
                 self.journal.append({"type": "trade_loop_error", "error": str(exc), "ts": time.time()})
 
+    def _ingest_sigs(self, mint, creator, sigs, ts, budget) -> int:
+        """Télécharge et insère les trades des signatures `sigs` (max `budget` getTransaction)."""
+        inserted = 0
+        for sig in sigs[:budget]:
+            try:
+                tx = self.rpc.get_transaction(sig)
+            except Exception as exc:
+                self.journal.append({"type": "trade_tx_error", "mint": mint, "sig": sig,
+                                     "error": str(exc), "ts": ts})
+                continue
+            if not tx:
+                continue
+            try:
+                trades = txparse.parse_trade_tx(tx)
+            except Exception as exc:  # une tx mal formée ne bloque pas la boucle
+                self.journal.append({"type": "trade_parse_error", "mint": mint, "sig": sig,
+                                     "error": str(exc), "ts": ts})
+                continue
+            for t in trades:
+                if db.insert_trade(
+                    self.conn, signature=sig, mint=mint, ts=tx.get("blockTime") or ts,
+                    side=t["side"], sol_amount=t["sol_amount"], token_amount=t["token_amount"],
+                    trader=t["trader"], is_creator=int(t["trader"] == creator),
+                    is_bundle=int(t["is_bundle"]), commit=False,  # 1 commit par sweep
+                ):
+                    inserted += 1
+        return inserted
+
     def _poll_trades(self, ts: float) -> None:
         """Lecture des trades on-chain, UNIQUEMENT sur les coins « chauds » (créés < 2 h ou avec un
-        instantané récent) : les vieux coins morts ne produiront plus d'appels getTransaction (429)."""
+        instantané < 6 h), LES PLUS RÉCENTS D'ABORD : les vieux coins morts ne produiront plus
+        d'appels getTransaction (429).
+
+        Curseur de marche arrière (`until`, stocké en meta tsig_<mint>) : même si un coin n'est
+        sondé que tardivement (round-robin), on remonte son historique signature par signature ->
+        aucun trade de lancement n'est perdu (le flux WS trades peut être down)."""
         rows = self.conn.execute(
             "SELECT mint, creator FROM coins WHERE status='active' AND ("
             "  created_at > ?"
             "  OR mint IN (SELECT DISTINCT mint FROM snapshots WHERE ts > ?)"
-            ") ORDER BY created_at",
+            ") ORDER BY created_at DESC",
             (ts - 7200, ts - 21600),
         ).fetchall()
         if not rows:
@@ -636,7 +669,7 @@ class Collector:
         start = self._trade_cycle % len(rows)
         self._trade_cycle += 1
         subset = (rows[start:] + rows[:start])[: self.TRADE_COINS_PER_CYCLE]
-        total_sigs = total_new = total_inserted = 0
+        total_sigs = total_new = total_inserted = total_walked = 0
         for mint, creator in subset:
             try:
                 sigs = self.rpc.recent_signatures(mint, limit=self.TRADE_SIG_LIMIT)
@@ -651,32 +684,42 @@ class Collector:
                 ).fetchone()
             ]
             total_new += len(new_sigs)
-            for sig in new_sigs[: self.TRADE_TX_PER_COIN]:
-                try:
-                    tx = self.rpc.get_transaction(sig)
-                except Exception as exc:
-                    self.journal.append({"type": "trade_tx_error", "mint": mint, "sig": sig,
-                                         "error": str(exc), "ts": ts})
-                    continue
-                if not tx:
-                    continue
-                try:
-                    trades = txparse.parse_trade_tx(tx)
-                except Exception as exc:  # une tx mal formée ne bloque pas la boucle
-                    self.journal.append({"type": "trade_parse_error", "mint": mint, "sig": sig,
-                                         "error": str(exc), "ts": ts})
-                    continue
-                for t in trades:
-                    if db.insert_trade(
-                        self.conn, signature=sig, mint=mint, ts=tx.get("blockTime") or ts,
-                        side=t["side"], sol_amount=t["sol_amount"], token_amount=t["token_amount"],
-                        trader=t["trader"], is_creator=int(t["trader"] == creator),
-                        is_bundle=int(t["is_bundle"]), commit=False,  # 1 commit par sweep
-                    ):
-                        total_inserted += 1
+            total_inserted += self._ingest_sigs(mint, creator, new_sigs, ts, self.TRADE_TX_PER_COIN)
+            if not sigs:
+                continue
+            # curseur de marche arrière dans l'historique du coin
+            cursor = db.get_meta(self.conn, f"tsig_{mint}")
+            if cursor is None:
+                db.set_meta(self.conn, f"tsig_{mint}", sigs[-1])  # signature la plus vieille du page récent
+                if len(sigs) < self.TRADE_SIG_LIMIT:
+                    db.set_meta(self.conn, f"tsigdone_{mint}", "1")  # historique déjà complet
+                continue
+            if db.get_meta(self.conn, f"tsigdone_{mint}"):
+                continue  # début d'historique atteint, plus rien à remonter
+            try:
+                older = self.rpc.recent_signatures(mint, limit=self.TRADE_SIG_LIMIT, until=cursor)
+            except Exception as exc:
+                self.journal.append({"type": "trade_poll_error", "mint": mint, "until": cursor,
+                                     "error": str(exc), "ts": ts})
+                continue
+            total_sigs += len(older)
+            total_walked += len(older)
+            new_older = [
+                s for s in older
+                if not self.conn.execute(
+                    "SELECT 1 FROM trades WHERE signature=? AND mint=?", (s, mint)
+                ).fetchone()
+            ]
+            total_new += len(new_older)
+            total_inserted += self._ingest_sigs(mint, creator, new_older, ts, self.TRADE_TX_PER_COIN)
+            if older:
+                db.set_meta(self.conn, f"tsig_{mint}", older[-1])
+                if len(older) < self.TRADE_SIG_LIMIT:
+                    db.set_meta(self.conn, f"tsigdone_{mint}", "1")
         self.conn.commit()
         self.journal.append({"type": "trade_poll_summary", "coins": len(subset), "sigs": total_sigs,
-                             "new": total_new, "inserted": total_inserted, "ts": ts})
+                             "new": total_new, "inserted": total_inserted, "walked": total_walked,
+                             "ts": ts})
 
     async def _ws_loop(self) -> None:
         """Flux créations + migrations. Le flux trades a sa propre connexion (_ws_trade_loop)."""

@@ -35,9 +35,14 @@ class SolanaRpcSource:
             return None
         return base64.b64decode(value["data"][0])
 
-    def recent_signatures(self, mint: str, limit: int = 100) -> list:
+    def recent_signatures(self, mint: str, limit: int = 100, until: str = None) -> list:
+        """Signatures du compte courbe, les plus récentes d'abord. `until` = curseur de marche
+        arrière (pagination getSignaturesForAddress) pour récupérer l'historique même tard."""
         addr = self.bonding_curve_address(mint)
-        result = self._post("getSignaturesForAddress", [addr, {"limit": limit}])
+        opts = {"limit": limit}
+        if until:
+            opts["until"] = until
+        result = self._post("getSignaturesForAddress", [addr, opts])
         return [s["signature"] for s in result]
 
     def get_transaction(self, signature: str):
