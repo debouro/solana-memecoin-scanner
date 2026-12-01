@@ -55,6 +55,34 @@ class TestRpcClient(unittest.TestCase):
             client.post("badMethod", [])
         self.assertEqual(len(session.calls), 1)
 
+    def test_default_max_retries_is_1(self):
+        # un seul retry par défaut : un 429 coûte peu cher (le coin sera revu au cycle suivant)
+        import inspect
+        sig = inspect.signature(rpcclient.RpcClient.__init__)
+        self.assertEqual(sig.parameters["max_retries"].default, 1)
+
+    def test_concurrent_posts_round_robin_sans_casse(self):
+        # appels parallèles depuis plusieurs threads : pas de crash, urls réparties
+        import threading
+        session = FakeSession([FakeResponse(200, {"result": 1})] * 64)
+        client = rpcclient.RpcClient(["https://a", "https://b"], session, min_interval=0.0)
+        errors = []
+
+        def worker():
+            try:
+                for _ in range(8):
+                    client.post("x", [])
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(len(session.calls), 64)
+
     def test_all_429_raises_after_retries(self):
         session = FakeSession([FakeResponse(429)] * 10)
         client = rpcclient.RpcClient(["https://a", "https://b"], session, max_retries=2, min_interval=0.0)

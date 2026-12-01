@@ -309,6 +309,25 @@ class TestFetchCurvesRobust(unittest.TestCase):
         self.assertEqual(out, {})  # rien de conclu
         self.assertEqual(failed, {"a", "b", "c"})  # erreur RPC, PAS "compte absent"
 
+    def test_batchs_appeles_en_parallele(self):
+        # 5 batchs x 50 ms : en séquentiel = 250 ms, en parallèle ≈ 50-100 ms
+        import time
+        raw = make_account(1_073_000_000_000_000, 30_000_000_000,
+                           793_100_000_000_000, 0, bonding.STANDARD_SUPPLY_RAW)
+
+        class SlowRpc:
+            def get_bonding_curves(self, mints):
+                time.sleep(0.05)
+                return {m: raw for m in mints}
+
+        mints = [f"m{i}" for i in range(500)]  # 5 batchs de 100
+        t0 = time.time()
+        out, failed = fetch_curves_robust(SlowRpc(), mints)
+        elapsed = time.time() - t0
+        self.assertEqual(len(out), 500)
+        self.assertEqual(failed, set())
+        self.assertLess(elapsed, 0.2)  # parallèle : bien sous les 250 ms séquentiels
+
 
 class TestSolPrice(unittest.TestCase):
     def test_sol_price_en_echec_renvoie_none_et_journalise(self):

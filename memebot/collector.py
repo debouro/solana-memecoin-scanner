@@ -71,28 +71,41 @@ def route_event(event: dict):
     return None
 
 
-def fetch_curves_robust(rpc, mints, on_error=None, batch: int = 100, sub: int = 10):
-    """getMultipleAccounts par batchs de 100 ; si un batch échoue (429…), on le découpe en
-    sous-batchs de 10. Retourne (out, failed) : out[mint] = bytes | None (None = compte absent),
+def fetch_curves_robust(rpc, mints, on_error=None, batch: int = 100, sub: int = 10, max_workers: int = 8):
+    """getMultipleAccounts par batchs de 100, appelés EN PARALLÈLE (moins de latence cumulée,
+    donc des cycles plus courts et moins de risques de dépasser le seuil de trou).
+    Si un batch échoue (429…), on le découpe en sous-batchs de 10.
+    Retourne (out, failed) : out[mint] = bytes | None (None = compte absent),
     failed = ensemble des mints dont la lecture a ÉCHOUÉ (erreur RPC) — à ne JAMAIS confondre
     avec un compte absent (sinon fausse migration / faux trou)."""
+    from concurrent.futures import ThreadPoolExecutor
+
     out = {}
     failed = set()
-    for i in range(0, len(mints), batch):
-        chunk = mints[i : i + batch]
+    chunks = [mints[i : i + batch] for i in range(0, len(mints), batch)]
+
+    def work(chunk):
         try:
-            out.update(rpc.get_bonding_curves(chunk))
+            return chunk, rpc.get_bonding_curves(chunk), None
         except Exception as exc:
-            if on_error:
-                on_error(exc)
-            for j in range(0, len(chunk), sub):
-                part = chunk[j : j + sub]
-                try:
-                    out.update(rpc.get_bonding_curves(part))
-                except Exception as exc2:
-                    if on_error:
-                        on_error(exc2)
-                    failed.update(part)
+            return chunk, None, exc
+
+    with ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(chunks)) or 1)) as ex:
+        results = list(ex.map(work, chunks))
+    for chunk, data, err in results:
+        if err is None:
+            out.update(data)
+            continue
+        if on_error:
+            on_error(err)
+        for j in range(0, len(chunk), sub):
+            part = chunk[j : j + sub]
+            try:
+                out.update(rpc.get_bonding_curves(part))
+            except Exception as exc2:
+                if on_error:
+                    on_error(exc2)
+                failed.update(part)
     return out, failed
 
 

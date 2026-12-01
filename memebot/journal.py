@@ -3,6 +3,7 @@
 import datetime as _dt
 import gzip
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -16,13 +17,16 @@ class Journal:
     def __init__(self, directory: str | Path):
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()  # appends possibles depuis plusieurs threads (batchs parallèles)
 
     def append(self, event: dict) -> Path:
         event = dict(event)
         event.setdefault("ts", time.time())
         path = _file_for(self.directory, event["ts"])
-        with gzip.open(path, "at", encoding="utf-8") as fh:
-            fh.write(json.dumps(event, ensure_ascii=False) + "\n")
+        line = json.dumps(event, ensure_ascii=False) + "\n"
+        with self._lock:
+            with gzip.open(path, "at", encoding="utf-8") as fh:
+                fh.write(line)
         return path
 
     def iter_events(self):
