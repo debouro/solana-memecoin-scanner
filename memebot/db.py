@@ -92,7 +92,23 @@ CREATE TABLE IF NOT EXISTS watch_alerts (
     active INTEGER NOT NULL DEFAULT 1,
     direction TEXT NOT NULL DEFAULT 'up'
 );
+CREATE TABLE IF NOT EXISTS coin_meta (
+    mint TEXT PRIMARY KEY,
+    twitter TEXT,
+    telegram TEXT,
+    website TEXT,
+    description TEXT,
+    raw_json TEXT,
+    source TEXT,
+    fetched_ts REAL
+);
 """
+
+
+def has_table(conn: sqlite3.Connection, name: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+    ).fetchone() is not None
 
 
 def connect(path: str | Path) -> sqlite3.Connection:

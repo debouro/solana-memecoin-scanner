@@ -1,6 +1,6 @@
 """Point d'entrée : python3 -m memebot.cli <commande>.
 
-Commandes : init-db, collect, bot, analyze, validate, profile, daily-check, test-rpc, classify.
+Commandes : init-db, collect, bot, analyze, validate, profile, daily-check, test-rpc, classify, enrich-meta.
 """
 
 import argparse
@@ -22,6 +22,7 @@ def main(argv=None) -> None:
     sub.add_parser("classify", help="reclasse le type de courbe des coins non classés (batch RPC, lecture seule)")
     sub.add_parser("validate", help="valide la cohérence de la base collectée (lecture seule, avant analyze)")
     sub.add_parser("profile", help="profil des gems : compare les features à t0 entre gems et dead (après analyze)")
+    sub.add_parser("enrich-meta", help="enrichit HORS LIGNE les métadonnées IPFS des coins via gateways publics (après collecte)")
     p_test = sub.add_parser("test-rpc", help="diagnostic live : signatures + parsing d'une tx pour un mint")
     p_test.add_argument("mint")
     args = parser.parse_args(argv)
@@ -178,6 +179,16 @@ def main(argv=None) -> None:
 
         conn = db.connect(settings.database_path)
         print(format_profile(gem_profile(conn)))
+    elif args.cmd == "enrich-meta":
+        from . import db
+        from .journal import Journal
+        from .meta_enrich import enrich_coins
+        from .sources.ipfs import IpfsGatewaySource
+
+        conn = db.connect(settings.database_path)
+        ipfs = IpfsGatewaySource(settings.ipfs_gateways, settings.request_timeout_s)
+        enrich_coins(conn, ipfs, limit=settings.meta_enrich_limit,
+                     sleep_s=settings.meta_enrich_sleep_s, journal=Journal(settings.journal_dir))
     elif args.cmd == "classify":
         from . import db
         from .collector import backfill_curve_types
