@@ -80,6 +80,8 @@ class TestHealth(unittest.TestCase):
         self.assertIn("PumpPortal 1", txt)  # 1 coin/1h via WS
         self.assertIn("API pump.fun", txt)
         self.assertIn("DexScreener", txt)
+        # le flux trades n'a aucune stat dans le journal -> affiché muet, pas "actif"
+        self.assertIn("WS trades : 🔴 muet (dernier evt aucun evt sur 1 h)", txt)
 
 
 if __name__ == "__main__":
