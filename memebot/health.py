@@ -66,13 +66,21 @@ def ws_freshness(journal_dir, now: float) -> dict:
     return {s: now - ts for s, ts in last.items()}, errors
 
 
-def http_ping(url: str, timeout_s: float = 5.0) -> tuple:
-    """(ok, détail) : GET léger, lecture seule."""
+def http_ping(url: str, timeout_s: float = 5.0, expect_json: bool = False) -> tuple:
+    """(ok, détail) : GET léger, lecture seule. expect_json=True exige un corps JSON valide
+    (sinon un challenge Cloudflare en HTTP 200/HTML passerait pour un succès)."""
     t0 = time.time()
     try:
         r = requests.get(url, timeout=timeout_s)
         ms = int((time.time() - t0) * 1000)
-        return r.status_code == 200, f"HTTP {r.status_code} en {ms} ms"
+        if r.status_code != 200:
+            return False, f"HTTP {r.status_code} en {ms} ms"
+        if expect_json:
+            try:
+                json.loads(r.text[:10000])
+            except json.JSONDecodeError:
+                return False, f"HTTP 200 mais corps non-JSON (challenge ?) en {ms} ms"
+        return True, f"HTTP 200 en {ms} ms"
     except Exception as exc:
         return False, f"{type(exc).__name__}: {str(exc)[:80]}"
 
@@ -96,11 +104,11 @@ def build_health_section(settings, now: float = None) -> str:
 
     api_url = (settings.pumpfun_api_urls[0] if settings.pumpfun_api_urls else "") + \
         "/coins?limit=1&offset=0&sort=created_timestamp&order=DESC&includeNsfw=true"
-    ok, detail = http_ping(api_url, timeout_s=settings.request_timeout_s)
+    ok, detail = http_ping(api_url, timeout_s=settings.request_timeout_s, expect_json=True)
     lines.append(f"- API pump.fun (backfill) : {'🟢' if ok else '🔴'} {detail}")
 
     dex_url = f"{settings.dexscreener_base_url}/token-boosts/latest/v1"
-    ok, detail = http_ping(dex_url, timeout_s=settings.request_timeout_s)
+    ok, detail = http_ping(dex_url, timeout_s=settings.request_timeout_s, expect_json=True)
     lines.append(f"- DexScreener (boosts) : {'🟢' if ok else '🔴'} {detail}")
 
     lines.append(f"· coins/1h : PumpPortal {counts['pumpportal_ws']} · API pump.fun {counts['http_backfill']} · DexScreener {counts['dexscreener_boosts']}")
