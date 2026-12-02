@@ -31,4 +31,4 @@
 
 ## Journal de session
 
-- **2026-12-02** : incident trou 5 h 47 (voir ci-dessus). Fix `f5598c6` poussé sur PR #2. Erreur corrigée : le fix avait d'abord été poussé sur la branche PR #3 → branche restaurée à `6779b72` (force-with-lease), fix cherry-pické sur PR #2. Backfill `restart_gap` effectué sur le VPS, `/maj` déployé, service actif. Règle ajoutée : ne jamais toucher à la PR #3 avant J+14. Session « Bot Telegram pour memecoins » archivée dans `docs/SESSIONS/`.
+- **2026-12-02** : incident trou 5 h 47 (voir ci-dessus). Fix `f5598c6` poussé sur PR #2. Erreur corrigée : le fix avait d'abord été poussé sur la branche PR #3 → branche restaurée à `6779b72` (force-with-lease), fix cherry-pické sur PR #2. Backfill `restart_gap` effectué sur le VPS, `/maj` déployé, service actif. Règle ajoutée : ne jamais toucher à la PR #3 avant J+14. Session « Bot Telegram pour memecoins » archivée dans `docs/SESSIONS/`, PDF de référence (memebot V6, Gemwave V3) dans `docs/REFERENCES/`, skill Mistral `memebot` v3 créée. Prochaine session : dire « charge la skill memebot » → lire ce fichier + `docs/SESSIONS/README.md` + `docs/REFERENCES/README.md`.
