@@ -92,7 +92,6 @@ def build_health_section(settings, now: float = None) -> str:
         lines.append(f"- PumpPortal WS {stream} : {state} (dernier evt {fmt_age(age)})")
     if ws_errors:
         lines.append(f"  · {ws_errors} erreur(s) WS sur 1 h (reconnexions)")
-    lines.append(f"  · coins/1h : PumpPortal {counts['pumpportal_ws']} · API pump.fun {counts['http_backfill']} · DexScreener {counts['dexscreener_boosts']}")
 
     api_url = (settings.pumpfun_api_urls[0] if settings.pumpfun_api_urls else "") + \
         "/coins?limit=1&offset=0&sort=created_timestamp&order=DESC&includeNsfw=true"
@@ -102,4 +101,6 @@ def build_health_section(settings, now: float = None) -> str:
     dex_url = f"{settings.dexscreener_base_url}/token-boosts/latest/v1"
     ok, detail = http_ping(dex_url, timeout_s=settings.request_timeout_s)
     lines.append(f"- DexScreener (boosts) : {'🟢' if ok else '🔴'} {detail}")
+
+    lines.append(f"· coins/1h : PumpPortal {counts['pumpportal_ws']} · API pump.fun {counts['http_backfill']} · DexScreener {counts['dexscreener_boosts']}")
     return "\n".join(lines)
