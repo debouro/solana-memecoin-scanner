@@ -199,6 +199,8 @@ class Collector:
         self._sol_price = None
         self._sol_price_ts = 0.0
         self._stop = Path(settings.stop_file)
+        self._ws_last_seen = {"tokens": time.time(), "trades": time.time()}
+        self._ws_alerted = set()  # flux déjà signalé coupé (évite le spam)
 
     def sol_price_usd(self):
         now = time.time()
@@ -374,6 +376,33 @@ class Collector:
             for alert_id in watch.fire_due(self.conn, mint, mcap_usd, ts, self._watch_sender()):
                 self.journal.append({"type": "watch_alert_fired", "mint": mint,
                                      "alert_id": alert_id, "mcap_usd": mcap_usd, "ts": ts})
+    def _notify_owner(self, text: str) -> None:
+        token = self.s.telegram_bot_token
+        owner = db.get_meta(self.conn, "owner_chat_id")
+        if not token or not owner:
+            return
+        from .notify import send_telegram_message
+        send_telegram_message(token, int(owner), text, timeout=self.s.request_timeout_s)
+
+    def _check_ws_health(self, ts: float) -> None:
+        """Alerte Telegram (une seule par épisode) si un flux WS est muet depuis
+        plus de ws_alert_down_s, et message de rétablissement quand il revient."""
+        down_s = getattr(self.s, "ws_alert_down_s", 60.0)
+        for stream, last in self._ws_last_seen.items():
+            silent = ts - last
+            if silent > down_s and stream not in self._ws_alerted:
+                self._ws_alerted.add(stream)
+                self._notify_owner(
+                    f"⚠️ Flux WS « {stream} » coupé depuis {int(silent)} s "
+                    f"(dernier événement {time.strftime('%H:%M:%S', time.localtime(last))})."
+                )
+                self.journal.append({"type": "ws_down_alert", "stream": stream,
+                                     "silent_s": int(silent), "ts": ts})
+            elif silent <= down_s and stream in self._ws_alerted:
+                self._ws_alerted.discard(stream)
+                self._notify_owner(f"✅ Flux WS « {stream} » de nouveau actif.")
+                self.journal.append({"type": "ws_recovered", "stream": stream, "ts": ts})
+
     def _watch_sender(self):
         def send(chat_id, text_html, buttons):
             token = self.s.telegram_bot_token
@@ -474,6 +503,7 @@ class Collector:
     CURVE_PRIORITY_CAP = 200     # plafond des coins prioritaires (jeunes < 2 h / proches du seuil) par cycle
 
     async def poll_active(self, ts: float) -> None:
+        self._check_ws_health(ts)
         gap = self.gap_detector.mark(ts)
         if gap is not None:
             kind = "restart_gap" if self._cycle == 0 else "poll_gap"
@@ -738,6 +768,7 @@ class Collector:
                     if self._stop.exists():
                         break
                     n_events += 1
+                    self._ws_last_seen["tokens"] = time.time()
                     kind = route_event(event)
                     if kind == "migration":
                         self.handle_migration(event)
@@ -777,6 +808,7 @@ class Collector:
                     if self._stop.exists():
                         break
                     n_events += 1
+                    self._ws_last_seen["trades"] = time.time()
                     mint = event.get("mint")
                     if mint not in self._tracked_mints:
                         continue  # coin non suivi : on ignore (sinon le flux global ferait exploser la mémoire)

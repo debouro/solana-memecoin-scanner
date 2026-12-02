@@ -89,6 +89,7 @@ def make_collector(dex, stop_file="/tmp/memebot-test-stop-inexistant"):
     s = SimpleNamespace(
         paper_only=True,
         gap_threshold_s=60.0,
+        ws_alert_down_s=60.0,
         mcap_thresholds_usd=(12000.0, 15000.0, 20000.0),
         snapshot_offsets_s=(30.0,),
         stop_file=stop_file,
@@ -741,6 +742,33 @@ class TestRestartGap(unittest.TestCase):
         col = Collector(s, conn, FakeJournal(), None, FakeRpcPoll(curves={}), FakeDex({}), FakeGecko())
         asyncio.run(col.poll_active(1030.0))  # reprise sous le seuil : pas de trou
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM gaps").fetchone()[0], 0)
+
+
+class TestWsHealthAlert(unittest.TestCase):
+    def test_alert_once_then_recovery(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        sent = []
+        col._notify_owner = sent.append  # remplace l'envoi Telegram
+        col._ws_last_seen = {"tokens": 1000.0, "trades": 1000.0}
+        col._check_ws_health(1000.0 + 120)  # 120 s de silence > seuil 60
+        self.assertEqual(len(sent), 2)  # un message par flux
+        self.assertTrue(any("tokens" in m for m in sent))
+        col._check_ws_health(1000.0 + 130)  # toujours coupé : pas de doublon
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(len([e for e in journal.events if e["type"] == "ws_down_alert"]), 2)
+        col._ws_last_seen = {"tokens": 1130.0, "trades": 1000.0}  # tokens revenu
+        col._check_ws_health(1130.0)
+        self.assertEqual(len(sent), 3)  # message de rétablissement
+        self.assertIn("de nouveau actif", sent[-1])
+        self.assertTrue(any(e["type"] == "ws_recovered" for e in journal.events))
+
+    def test_no_alert_when_healthy(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        sent = []
+        col._notify_owner = sent.append
+        col._ws_last_seen = {"tokens": 1000.0, "trades": 1000.0}
+        col._check_ws_health(1000.0 + 30)  # sous le seuil
+        self.assertEqual(sent, [])
 
 
 if __name__ == "__main__":
