@@ -24,9 +24,10 @@
 3. Mesurer le trou via le journal : dernier événement `ws_stats` avant / premier événement après, dans `journal/AAAAMMJJHH.jsonl.gz` (champ `ts` = epoch UTC, convertir avec `date -u -d @<ts>`).
 4. Relancer avec `/restart collecteur` (relance via le venv depuis le fix).
 
-## Archives
+## Archives et références
 
-- Log complet de la session « Bot Telegram pour memecoins » (28 nov. → 2 déc. 2026) : `docs/SESSIONS/log_session_BotTelegramPourMemecoins.md` (texte) / `.pdf` (original), résumé dans `docs/SESSIONS/README.md`. **Lire le README avant toute grosse décision** : il contient la genèse du projet et les décisions clés (filtre mcap/variation abandonné, méthode du PDF V6, mode PAPER, verdict « confirmé » obligatoire avant alertes).
+- Log complet de la session « Bot Telegram pour memecoins » (28 nov. → 2 déc. 2026) : `docs/SESSIONS/` (PDF + transcription + README). **Lire `docs/SESSIONS/README.md` avant toute grosse décision** : genèse du projet et décisions clés.
+- **Références externes** (base fonctionnelle du projet, docs de la personne suivie sur Telegram) : `docs/REFERENCES/` — spec memebot V6 + cahier des charges Gemwave V3. Voir `docs/REFERENCES/README.md`.
 
 ## Journal de session
 
