@@ -89,7 +89,7 @@ def build_health_section(settings, now: float = None) -> str:
     for stream in ("tokens", "trades"):
         age = fresh.get(stream)
         # aucun ws_stats sur la fenêtre = le flux est muet depuis au moins 1 h -> 🔴
-        state = "🟢 actif" if (age is not None and age <= getattr(settings, "ws_alert_down_s", 60.0)) else "🔴 muet"
+        state = "🟢 actif" if (age is not None and age <= getattr(settings, "ws_alert_down_s", 180.0)) else "🔴 muet"
         lines.append(f"- PumpPortal WS {stream} : {state} (dernier evt {fmt_age(age)})")
     if ws_errors:
         lines.append(f"  · {ws_errors} erreur(s) WS sur 1 h (reconnexions)")
