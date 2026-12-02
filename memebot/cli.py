@@ -24,6 +24,8 @@ def main(argv=None) -> None:
     sub.add_parser("profile", help="profil des gems : compare les features à t0 entre gems et dead (après analyze)")
     p_test = sub.add_parser("test-rpc", help="diagnostic live : signatures + parsing d'une tx pour un mint")
     p_test.add_argument("mint")
+    p_audit = sub.add_parser("audit", help="audit de complétude : API pump.fun vs base locale (lecture seule)")
+    p_audit.add_argument("--window-hours", type=float, default=24.0)
     args = parser.parse_args(argv)
 
     settings = Settings.from_env()
@@ -159,6 +161,14 @@ def main(argv=None) -> None:
                                   f"buy={data[:8] == txparse.BUY_DISCRIMINATOR} "
                                   f"sell={data[:8] == txparse.SELL_DISCRIMINATOR}")
                         break
+    elif args.cmd == "audit":
+        from . import audit, db
+        from .sources.pumpfun_api import PumpFunApiSource
+
+        conn = db.connect(settings.database_path)
+        api = PumpFunApiSource(settings.pumpfun_api_urls, settings.request_timeout_s)
+        report = audit.audit_coverage(conn, api, window_s=args.window_hours * 3600.0)
+        print(audit.format_report(report))
     elif args.cmd == "daily-check":
         from . import db
         from .daily_check import daily_check, format_report
