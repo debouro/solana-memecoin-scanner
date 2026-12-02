@@ -112,6 +112,8 @@ class Settings:
     gap_threshold_s: float = _env_float("GAP_THRESHOLD_S", 60.0)
     # Alerte Telegram si un flux WS (tokens/trades) est muet depuis plus de ce délai
     ws_alert_down_s: float = _env_float("WS_ALERT_DOWN_S", 180.0)  # 180 s : le WS gratuit coupe souvent, on n'alerte que sur un vrai silence
+    # Seuil d'alerte spécifique au flux trades (plus bavard/instable) ; défaut = WS_ALERT_DOWN_S
+    ws_alert_down_trades_s: float = _env_float("WS_ALERT_DOWN_TRADES_S", 240.0)
     # Alerte Telegram si l'API pump.fun (backfill HTTP) ne répond plus depuis ce délai
     api_alert_down_s: float = _env_float("API_ALERT_DOWN_S", 180.0)
 

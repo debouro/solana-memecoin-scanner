@@ -390,8 +390,9 @@ class Collector:
     def _check_ws_health(self, ts: float) -> None:
         """Alerte Telegram (une seule par épisode) si un flux WS est muet depuis
         plus de ws_alert_down_s, et message de rétablissement quand il revient."""
-        down_s = getattr(self.s, "ws_alert_down_s", 60.0)
+        base_down_s = getattr(self.s, "ws_alert_down_s", 180.0)
         for stream, last in self._ws_last_seen.items():
+            down_s = getattr(self.s, "ws_alert_down_trades_s", base_down_s) if stream == "trades" else base_down_s
             if last is None:
                 # pas encore de premier événement : on n'alerte que si le process tourne
                 # depuis plus de 2x le seuil (démarrage lent du WS après un /maj)
