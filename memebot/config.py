@@ -113,7 +113,7 @@ class Settings:
     # Alerte Telegram si un flux WS (tokens/trades) est muet depuis plus de ce délai
     ws_alert_down_s: float = _env_float("WS_ALERT_DOWN_S", 180.0)  # 180 s : le WS gratuit coupe souvent, on n'alerte que sur un vrai silence
     # Seuil d'alerte spécifique au flux trades (plus bavard/instable) ; défaut = WS_ALERT_DOWN_S
-    ws_alert_down_trades_s: float = _env_float("WS_ALERT_DOWN_TRADES_S", 240.0)
+    ws_alert_down_trades_s: float = _env_float("WS_ALERT_DOWN_TRADES_S", 600.0)  # flux trades très instable côté PumpPortal : 10 min avant alerte
     # Alerte Telegram si l'API pump.fun (backfill HTTP) ne répond plus depuis ce délai
     api_alert_down_s: float = _env_float("API_ALERT_DOWN_S", 180.0)
 

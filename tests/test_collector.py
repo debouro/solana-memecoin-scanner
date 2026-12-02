@@ -832,14 +832,14 @@ class TestWsHealthAlert(unittest.TestCase):
     def test_trades_specific_threshold(self):
         # WS_ALERT_DOWN_TRADES_S=240 : le flux trades tolère 240 s de silence avant alerte
         col, conn, journal = make_collector(FakeDex({}))
-        col.s.ws_alert_down_trades_s = 240.0  # ws_alert_down_s=60 dans le namespace de test
+        col.s.ws_alert_down_trades_s = 600.0  # ws_alert_down_s=60 dans le namespace de test
         sent = []
         col._notify_owner = sent.append
         col._ws_last_seen = {"tokens": 1000.0, "trades": 1000.0}
-        col._check_ws_health(1000.0 + 200)  # tokens alerte (200>60), trades non (200<240)
+        col._check_ws_health(1000.0 + 200)  # tokens alerte (200>60), trades non (200<600)
         self.assertEqual(len(sent), 1)
         self.assertIn("tokens", sent[0])
-        col._check_ws_health(1000.0 + 250)  # trades aussi
+        col._check_ws_health(1000.0 + 650)  # trades aussi
         self.assertEqual(len(sent), 2)
         self.assertIn("trades", sent[1])
 
