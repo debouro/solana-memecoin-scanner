@@ -27,7 +27,8 @@ HELP_TEXT = (
     "/alerte <mint> - notification de seuil de marketcap (saisie au clavier, hausse 📈 ou baisse 📉)\n"
     "/alertes - liste tes alertes de seuil personnalisées\n"
     "/fiche <mint> - fiche détaillée d'un coin (données collectées + lecture live)\n"
-    "/progression - compteurs de la collecte (coins, 12k$, trades, verdict…)"
+    "/progression - compteurs de la collecte (coins, 12k$, trades, verdict…)\n"
+    "/diag - diagnostic complet (process, sources, rythmes, erreurs, trous, base, sécurité)"
 )
 
 RULES_TEXT = (
@@ -271,6 +272,14 @@ def build_application(settings, conn):
             parse_mode="HTML",
         )
 
+    async def diag_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """/diag — diagnostic complet de la collecte (lecture seule)."""
+        if not is_owner(update):
+            return
+        from .diag import build_diag
+        txt = await asyncio.to_thread(build_diag, conn, settings)
+        await update.message.reply_text(txt)
+
     async def progression_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         """/progression — compteurs de la collecte (coins, franchissements 12k$, trades, verdict…)."""
         if not is_owner(update):
@@ -433,6 +442,7 @@ def build_application(settings, conn):
     app.add_handler(CommandHandler("alertes", alertes_cmd))
     app.add_handler(CommandHandler("fiche", fiche_cmd))
     app.add_handler(CommandHandler("progression", progression_cmd))
+    app.add_handler(CommandHandler("diag", diag_cmd))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.add_handler(CallbackQueryHandler(on_button))
     return app
