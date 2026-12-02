@@ -165,6 +165,17 @@ class TestStopCollect(unittest.TestCase):
 
 
 class TestRestartCollect(unittest.TestCase):
+    def test_default_cmd_prefers_venv_python(self):
+        # la relance par défaut doit utiliser le venv (dépendances installées), pas python3 système
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(restart.default_collect_cmd(tmp),
+                             ["python3", "-m", "memebot.cli", "collect"])
+            venv_bin = Path(tmp) / ".venv" / "bin"
+            venv_bin.mkdir(parents=True)
+            (venv_bin / "python").touch()
+            self.assertEqual(restart.default_collect_cmd(tmp),
+                             [str(venv_bin / "python"), "-m", "memebot.cli", "collect"])
+
     def test_stop_file_removed_before_relaunch(self):
         import threading
         with tempfile.TemporaryDirectory() as tmp:

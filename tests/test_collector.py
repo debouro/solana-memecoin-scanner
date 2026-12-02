@@ -699,5 +699,49 @@ class TestPollActive(unittest.TestCase):
         self.assertEqual(summary[-1]["walked"], 0)  # sweep 4 : historique épuisé, plus rien à remonter
 
 
+class TestRestartGap(unittest.TestCase):
+    def test_gap_du_redemarrage_enregistre_au_premier_cycle(self):
+        # régression : un arrêt du process (crash/restart) n'était jamais enregistré dans gaps
+        import sqlite3
+        from types import SimpleNamespace
+        from memebot.collector import Collector
+        conn = sqlite3.connect(":memory:", check_same_thread=False)
+        db.init_db(conn)
+        db.insert_coin(conn, "T1", "C", "C", "cr", 900.0)
+        db.insert_snapshot(conn, mint="T1", ts=1000.0, trigger="mcap_12000", mcap_usd=13000.0,
+                           price_usd=1e-6, holders=10, top10_weight=0.2, creator_share=0.05)
+        s = SimpleNamespace(paper_only=True, gap_threshold_s=60.0,
+                            mcap_thresholds_usd=(12000.0,), snapshot_offsets_s=(30.0,),
+                            stop_file="/tmp/memebot-test-stop-inexistant",
+                            telegram_bot_token="", request_timeout_s=5.0,
+                            allow_unvalidated_alerts=False, post_migration_offsets_s=())
+        col = Collector(s, conn, FakeJournal(), None, FakeRpcPoll(curves={}), FakeDex({}), FakeGecko())
+        self.assertEqual(col.gap_detector._last_ts, 1000.0)  # amorcé depuis la base
+        asyncio.run(col.poll_active(1000.0 + 3600.0))  # reprise 1 h après l'arrêt
+        rows = conn.execute("SELECT mint, kind, start_ts, end_ts FROM gaps").fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][0], "T1")
+        self.assertEqual(rows[0][1], "restart_gap")
+        self.assertEqual((rows[0][2], rows[0][3]), (1000.0, 4600.0))
+
+    def test_reprise_rapide_aucun_trou(self):
+        import sqlite3
+        from types import SimpleNamespace
+        from memebot.collector import Collector
+        conn = sqlite3.connect(":memory:", check_same_thread=False)
+        db.init_db(conn)
+        db.insert_coin(conn, "T1", "C", "C", "cr", 900.0)
+        db.insert_snapshot(conn, mint="T1", ts=1000.0, trigger="mcap_12000", mcap_usd=13000.0,
+                           price_usd=1e-6, holders=10, top10_weight=0.2, creator_share=0.05)
+        s = SimpleNamespace(paper_only=True, gap_threshold_s=60.0,
+                            mcap_thresholds_usd=(12000.0,), snapshot_offsets_s=(30.0,),
+                            stop_file="/tmp/memebot-test-stop-inexistant",
+                            telegram_bot_token="", request_timeout_s=5.0,
+                            allow_unvalidated_alerts=False, post_migration_offsets_s=())
+        col = Collector(s, conn, FakeJournal(), None, FakeRpcPoll(curves={}), FakeDex({}), FakeGecko())
+        asyncio.run(col.poll_active(1030.0))  # reprise sous le seuil : pas de trou
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM gaps").fetchone()[0], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -38,6 +38,15 @@ class TestDb(unittest.TestCase):
         db.set_meta(self.conn, "owner_chat_id", 999)
         self.assertEqual(db.get_meta(self.conn, "owner_chat_id"), "999")
 
+    def test_last_activity_ts(self):
+        self.assertIsNone(db.last_activity_ts(self.conn))
+        db.insert_snapshot(self.conn, mint="m1", ts=1000.0, trigger="mcap_12000", mcap_usd=13000.0,
+                           price_usd=1e-6, holders=10, top10_weight=0.2, creator_share=0.05)
+        self.assertEqual(db.last_activity_ts(self.conn), 1000.0)
+        db.insert_trade(self.conn, signature="s1", mint="m1", ts=1500.0, side="buy",
+                        sol_amount=1.0, token_amount=100.0, trader="t")
+        self.assertEqual(db.last_activity_ts(self.conn), 1500.0)
+
     def test_insert_trade_sans_commit_visible_pour_la_connexion_courante(self):
         kwargs = dict(signature="sX", mint="m", ts=1.0, side="buy", sol_amount=1.0,
                       token_amount=1.0, trader="T")

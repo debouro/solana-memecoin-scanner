@@ -52,6 +52,12 @@ class GapDetector:
         self.threshold_s = threshold_s
         self._last_ts = None
 
+    def seed(self, ts: float) -> None:
+        """Amorce le détecteur avec un ts connu (dernier ts en base au redémarrage) :
+        un arrêt du processus entre deux runs est alors détecté au premier cycle."""
+        if self._last_ts is None:
+            self._last_ts = ts
+
     def mark(self, ts: float):
         gap = None
         if self._last_ts is not None and ts - self._last_ts > self.threshold_s:

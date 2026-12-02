@@ -184,6 +184,11 @@ class Collector:
         self.pumpfun_api = pumpfun_api  # backfill HTTP des nouveaux coins (panne WS PumpPortal)
         self.trackers: dict = {}
         self.gap_detector = GapDetector(settings.gap_threshold_s)
+        last_activity = db.last_activity_ts(conn)
+        if last_activity is not None:
+            # amorce le détecteur : un arrêt/redémarrage du process entre deux runs
+            # sera détecté (et enregistré) au premier cycle, au lieu d'être invisible
+            self.gap_detector.seed(last_activity)
         self._trade_cycle = 0
         self._cycle = 0
         self._curve_cycle = 0
@@ -471,8 +476,9 @@ class Collector:
     async def poll_active(self, ts: float) -> None:
         gap = self.gap_detector.mark(ts)
         if gap is not None:
+            kind = "restart_gap" if self._cycle == 0 else "poll_gap"
             for (mint,) in self.conn.execute("SELECT mint FROM coins WHERE status='active'").fetchall():
-                db.add_gap(self.conn, mint=mint, start_ts=gap[0], end_ts=gap[1], kind="poll_gap")
+                db.add_gap(self.conn, mint=mint, start_ts=gap[0], end_ts=gap[1], kind=kind)
             self.journal.append({"type": "gap", "start": gap[0], "end": gap[1], "ts": ts})
         tracked_rows = self.conn.execute(
             "SELECT mint, created_at FROM coins WHERE status='active' ORDER BY created_at"

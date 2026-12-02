@@ -180,6 +180,18 @@ def gap_overlaps(conn, mint, start_ts, end_ts) -> bool:
     return row is not None
 
 
+def last_activity_ts(conn):
+    """Dernier timestamp d'activité connu (snapshots, trades, prix post-migration), ou None."""
+    row = conn.execute("""
+        SELECT MAX(ts) FROM (
+            SELECT MAX(ts) AS ts FROM snapshots
+            UNION ALL SELECT MAX(ts) FROM trades
+            UNION ALL SELECT MAX(ts) FROM post_migration_prices
+        )
+    """).fetchone()
+    return row[0] if row else None
+
+
 def add_gap(conn, *, mint, start_ts, end_ts, kind) -> None:
     conn.execute(
         "INSERT INTO gaps(mint, start_ts, end_ts, kind) VALUES (?, ?, ?, ?)",

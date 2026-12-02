@@ -56,6 +56,22 @@ class TestGapDetector(unittest.TestCase):
         det.mark(1000.0)
         self.assertIsNone(det.mark(1060.0))
 
+    def test_seed_detects_restart_gap(self):
+        # redémarrage du process : le détecteur est amorcé avec le dernier ts en base
+        det = GapDetector(60.0)
+        det.seed(1000.0)
+        self.assertIsNone(det.mark(1030.0))  # reprise rapide : pas de trou
+        det2 = GapDetector(60.0)
+        det2.seed(1000.0)
+        gap = det2.mark(1200.0)  # arrêt de 200 s entre deux runs : trou détecté
+        self.assertEqual(gap, (1000.0, 1200.0))
+
+    def test_seed_ignored_once_started(self):
+        det = GapDetector(60.0)
+        det.mark(1000.0)
+        det.seed(500.0)  # ne doit pas écraser l'état interne
+        self.assertEqual(det.mark(1100.0), (1000.0, 1100.0))
+
 
 if __name__ == "__main__":
     unittest.main()

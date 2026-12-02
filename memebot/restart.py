@@ -126,6 +126,15 @@ def certifi_env(base_env=None):
     return env
 
 
+def default_collect_cmd(project_dir):
+    """Commande de relance par défaut : le python du venv s'il existe (dépendances installées),
+    sinon python3 système."""
+    venv_python = Path(project_dir) / ".venv" / "bin" / "python"
+    if venv_python.exists():
+        return [str(venv_python), "-m", "memebot.cli", "collect"]
+    return ["python3", "-m", "memebot.cli", "collect"]
+
+
 def restart_collect(project_dir, stop_file="STOP", lock_file="memebot.lock", env=None,
                     log_name="collect.log", cmd=None, timeout_s=30.0,
                     term_wait_s=10.0, kill_wait_s=5.0) -> bool:
@@ -156,7 +165,7 @@ def restart_collect(project_dir, stop_file="STOP", lock_file="memebot.lock", env
             return False
         lock_path.unlink(missing_ok=True)
     stop_path.unlink(missing_ok=True)
-    spawn_detached(cmd or ["python3", "-m", "memebot.cli", "collect"], project_dir, log_name, env=env)
+    spawn_detached(cmd or default_collect_cmd(project_dir), project_dir, log_name, env=env)
     return True
 
 
