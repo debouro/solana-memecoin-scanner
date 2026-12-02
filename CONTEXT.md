@@ -24,6 +24,10 @@
 3. Mesurer le trou via le journal : dernier événement `ws_stats` avant / premier événement après, dans `journal/AAAAMMJJHH.jsonl.gz` (champ `ts` = epoch UTC, convertir avec `date -u -d @<ts>`).
 4. Relancer avec `/restart collecteur` (relance via le venv depuis le fix).
 
+## Archives
+
+- Log complet de la session « Bot Telegram pour memecoins » (28 nov. → 2 déc. 2026) : `docs/SESSIONS/log_session_BotTelegramPourMemecoins.md` (texte) / `.pdf` (original), résumé dans `docs/SESSIONS/README.md`. **Lire le README avant toute grosse décision** : il contient la genèse du projet et les décisions clés (filtre mcap/variation abandonné, méthode du PDF V6, mode PAPER, verdict « confirmé » obligatoire avant alertes).
+
 ## Journal de session
 
-- **2026-12-02** : incident trou 5 h 47 (voir ci-dessus). Fix `f5598c6` poussé sur PR #2. Erreur corrigée : le fix avait d'abord été poussé sur la branche PR #3 → branche restaurée à `6779b72` (force-with-lease), fix cherry-pické sur PR #2. Backfill `restart_gap` effectué sur le VPS, `/maj` déployé, service actif. Règle ajoutée : ne jamais toucher à la PR #3 avant J+14.
+- **2026-12-02** : incident trou 5 h 47 (voir ci-dessus). Fix `f5598c6` poussé sur PR #2. Erreur corrigée : le fix avait d'abord été poussé sur la branche PR #3 → branche restaurée à `6779b72` (force-with-lease), fix cherry-pické sur PR #2. Backfill `restart_gap` effectué sur le VPS, `/maj` déployé, service actif. Règle ajoutée : ne jamais toucher à la PR #3 avant J+14. Session « Bot Telegram pour memecoins » archivée dans `docs/SESSIONS/`.
