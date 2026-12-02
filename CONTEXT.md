@@ -1,0 +1,29 @@
+# CONTEXT.md — memebot (solana-memecoin-scanner)
+
+**Lire ce fichier en premier à chaque session, avant toute modification.**
+À la fin de chaque session, ajouter une entrée au journal de session ci-dessous.
+
+## Règles absolues
+
+- **Branche déployée sur le VPS** : `vibe/telegram-memebot-4774e3` (PR #2). Le VPS fait `git pull --ff-only` sur cette branche.
+- **PR #3** (`vibe/v2-meta-enrich-4774e3`, enrichissement métadonnées IPFS) : brouillon — **ne JAMAIS merger ni déployer avant la fin de la collecte (J+14)**.
+- **`GAP_THRESHOLD_S=180`** dans le `.env` du VPS : ne jamais modifier sans prévenir le propriétaire (évite les faux trous).
+- Ne jamais exposer de secrets (`.env`, token Telegram, clés privées).
+
+## Incident 2026-12-02 : trou de collecte de 5 h 47
+
+- ~07:03:41 (heure FR) : le collecteur reçoit un SIGTERM ; le handler posait le fichier `STOP` → crash-loop systemd (`Restart=always`, 1982 restarts) → collecteur down jusqu'à 11:51:11 UTC.
+- Le trou était **invisible dans `/progression`** : `GapDetector` garde son état en mémoire, un redémarrage du process n'écrit rien dans `gaps`.
+- **Correctif** (commit `f5598c6`, PR #2) : `GapDetector` amorcé depuis la base au démarrage (`restart_gap`), relance via `.venv/bin/python`, le handler SIGTERM ne pose plus `STOP`.
+- **Backfill** du trou du 02/12 : 32 554 lignes `restart_gap` dans `gaps`, 13 994 coins standard exclus de l'analyse via `gap_overlaps`.
+
+## Procédure incident « collecteur arrêté tout seul » (alerte Telegram)
+
+1. `grep -n -A20 "Traceback" collect.log | tail -60`
+2. `sudo journalctl -u memebot-collect.service --since "2026-12-02 05:30 UTC" --no-pager | tail -30`
+3. Mesurer le trou via le journal : dernier événement `ws_stats` avant / premier événement après, dans `journal/AAAAMMJJHH.jsonl.gz` (champ `ts` = epoch UTC, convertir avec `date -u -d @<ts>`).
+4. Relancer avec `/restart collecteur` (relance via le venv depuis le fix).
+
+## Journal de session
+
+- **2026-12-02** : incident trou 5 h 47 (voir ci-dessus). Fix `f5598c6` poussé sur PR #2. Erreur corrigée : le fix avait d'abord été poussé sur la branche PR #3 → branche restaurée à `6779b72` (force-with-lease), fix cherry-pické sur PR #2. Backfill `restart_gap` effectué sur le VPS, `/maj` déployé, service actif. Règle ajoutée : ne jamais toucher à la PR #3 avant J+14.
