@@ -366,8 +366,14 @@ def build_application(settings, conn):
             set_meta(conn, f"last_restart_{target}_ack", raw)
             if target == "collecteur":
                 async def confirm_collect(bot, _raw=raw):
+                    # attend jusqu'à 60 s : avec systemd Restart=always, le service peut être
+                    # relancé en parallèle du processus spawné par /maj -> course au verrou
                     lock = restart_mod.PROJECT_DIR / "memebot.lock"
                     owner_now = get_meta(conn, "owner_chat_id")
+                    for _ in range(12):
+                        if lock.exists():
+                            break
+                        await asyncio.sleep(5)
                     if owner_now:
                         msg = (
                             "✅ Collecteur bien relancé après /restart collecteur "
