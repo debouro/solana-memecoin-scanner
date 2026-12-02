@@ -15,8 +15,15 @@ def audit_coverage(conn, api, window_s: float = 86400.0, limit: int = 100, max_p
     now = time.time()
     cutoff = now - window_s
     api_mints = []
+    errors = 0
     for page in range(max_pages):
-        coins = api.latest_coins(limit=limit, offset=page * limit)
+        try:
+            coins = api.latest_coins(limit=limit, offset=page * limit)
+        except Exception:
+            errors += 1  # page illisible (challenge Cloudflare, 429...) : on compte, on ne plante pas
+            if errors >= 3:
+                break
+            continue
         if not coins:
             break
         stop = False
@@ -46,6 +53,7 @@ def audit_coverage(conn, api, window_s: float = 86400.0, limit: int = 100, max_p
         "api_coins": len(api_mints),
         "db_coins_window": db_count,
         "missing": missing,
+        "api_errors": errors,
     }
 
 
@@ -56,6 +64,7 @@ def format_report(report: dict) -> str:
         f"Coins vus côté API pump.fun : {report['api_coins']}",
         f"Coins en base sur la fenêtre : {report['db_coins_window']}",
         f"Manquants (chez l'API, pas en base) : {len(report['missing'])}",
+        f"Erreurs de lecture API (pages illisibles) : {report.get('api_errors', 0)}",
     ]
     for m in report["missing"][:20]:
         lines.append(f"  - {m}")

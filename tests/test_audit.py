@@ -52,6 +52,24 @@ class TestAudit(unittest.TestCase):
         after = self.conn.execute("SELECT COUNT(*) FROM coins").fetchone()[0]
         self.assertEqual(before, after)
 
+    def test_api_errors_do_not_crash(self):
+        class FlakyApi:
+            def __init__(self):
+                self.calls = 0
+
+            def latest_coins(self, limit=100, offset=0):
+                self.calls += 1
+                if offset == 0:
+                    raise ValueError("page HTML (challenge)")
+                if self.calls >= 3:
+                    raise ValueError("429")
+                return []
+
+        rep = audit.audit_coverage(self.conn, FlakyApi(), window_s=3600)
+        self.assertEqual(rep["api_coins"], 0)
+        self.assertGreaterEqual(rep["api_errors"], 1)
+        self.assertEqual(rep["missing"], [])
+
     def test_format_report(self):
         rep = {"window_s": 86400.0, "api_coins": 10, "db_coins_window": 8, "missing": ["m1", "m2"]}
         txt = audit.format_report(rep)
