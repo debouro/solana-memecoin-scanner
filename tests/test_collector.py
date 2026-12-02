@@ -475,11 +475,45 @@ class FakePortal:
         return gen()
 
 
+class FakePortalZombie:
+    """Flux qui envoie un événement puis reste muet (connexion zombie)."""
+
+    def __init__(self, events):
+        self.events = events
+
+    def subscribe(self, topics=("subscribeNewToken",)):
+        async def gen():
+            for e in self.events:
+                yield e
+            await asyncio.sleep(3600)  # plus rien : simule une connexion ouverte mais muette
+
+        return gen()
+
+
 class TestWsLoops(unittest.TestCase):
     def _collector_with_stop(self, tmp):
         import pathlib
         stop = pathlib.Path(tmp) / "STOP"
         return make_collector(FakeDex({}), stop_file=str(stop)), stop
+
+    def test_ws_read_timeout_force_reconnexion(self):
+        # flux muet après 1 événement -> ws_read_timeout journalisé -> reconnexion
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        (col, conn, journal), stop = self._collector_with_stop(tmp.name)
+        col.pumpportal = FakePortalZombie([{"txType": "buy", "mint": "M", "signature": "s1", "isBuy": True}])
+        col.WS_READ_TIMEOUT_S = 0.2
+
+        async def run():
+            task = asyncio.create_task(col._ws_trade_loop())
+            await asyncio.sleep(0.6)  # laisse le timeout se déclencher
+            stop.touch()
+            await asyncio.wait_for(task, timeout=5)
+
+        asyncio.run(run())
+        self.assertTrue(any(e.get("type") == "ws_read_timeout" and e.get("stream") == "trades"
+                            for e in journal.events))
 
     def test_ws_trade_loop_connexion_dediee_et_insertion(self):
         import tempfile

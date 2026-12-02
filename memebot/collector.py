@@ -767,6 +767,18 @@ class Collector:
                              "new": total_new, "inserted": total_inserted, "walked": total_walked,
                              "ts": ts})
 
+    WS_READ_TIMEOUT_S = 180.0  # aucun événement pendant ce délai = connexion zombie -> on force la reconnexion
+
+    async def _with_read_timeout(self, agen, timeout_s: float):
+        """Itère les événements du flux ; lève TimeoutError si aucun événement pendant
+        timeout_s (connexion ouverte mais muette), ce qui force la reconnexion."""
+        it = agen.__aiter__()
+        while True:
+            try:
+                yield await asyncio.wait_for(it.__anext__(), timeout_s)
+            except StopAsyncIteration:
+                return
+
     async def _ws_loop(self) -> None:
         """Flux créations + migrations. Le flux trades a sa propre connexion (_ws_trade_loop)."""
         backoff = 1.0
@@ -774,7 +786,10 @@ class Collector:
         last_stats = time.time()
         while not self._stop.exists():
             try:
-                async for event in self.pumpportal.subscribe(topics=("subscribeNewToken", "subscribeMigration")):
+                async for event in self._with_read_timeout(
+                    self.pumpportal.subscribe(topics=("subscribeNewToken", "subscribeMigration")),
+                    self.WS_READ_TIMEOUT_S,
+                ):
                     if self._stop.exists():
                         break
                     n_events += 1
@@ -793,6 +808,10 @@ class Collector:
                         last_stats = now
                 backoff = 1.0  # flux terminé proprement : on reconnecte tout de suite
                 await asyncio.sleep(1.0)
+            except asyncio.TimeoutError:  # connexion zombie (ouverte mais muette) : reconnexion forcée
+                self.journal.append({"type": "ws_read_timeout", "stream": "tokens", "ts": time.time()})
+                await asyncio.sleep(backoff)
+                backoff = next_backoff(backoff)
             except Exception as exc:  # connexion tombée : on note le trou et on reconnecte
                 self.journal.append({
                     "type": "ws_error",
@@ -814,7 +833,10 @@ class Collector:
         pending = []
         while not self._stop.exists():
             try:
-                async for event in self.pumpportal.subscribe(topics=("subscribeTrade",)):
+                async for event in self._with_read_timeout(
+                    self.pumpportal.subscribe(topics=("subscribeTrade",)),
+                    self.WS_READ_TIMEOUT_S,
+                ):
                     if self._stop.exists():
                         break
                     n_events += 1
@@ -839,6 +861,10 @@ class Collector:
                     pending.clear()
                 backoff = 1.0
                 await asyncio.sleep(1.0)
+            except asyncio.TimeoutError:  # connexion zombie (ouverte mais muette) : reconnexion forcée
+                self.journal.append({"type": "ws_read_timeout", "stream": "trades", "ts": time.time()})
+                await asyncio.sleep(backoff)
+                backoff = next_backoff(backoff)
             except Exception as exc:
                 self.journal.append({
                     "type": "ws_error",
