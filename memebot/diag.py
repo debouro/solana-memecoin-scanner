@@ -40,14 +40,16 @@ def _error_summary(journal_dir, now: float, window_s: float = 3600.0, max_exampl
 
 def _gaps_summary(conn, now: float) -> list:
     total = conn.execute("SELECT COUNT(*) FROM gaps").fetchone()[0]
-    rows = conn.execute(
-        "SELECT start_ts, end_ts, kind FROM gaps WHERE start_ts > ? ORDER BY start_ts DESC LIMIT 5",
+    n24, dur24 = conn.execute(
+        "SELECT COUNT(*), COALESCE(SUM(end_ts - start_ts), 0) FROM gaps WHERE start_ts > ?",
         (now - 86400.0,),
-    ).fetchall()
-    dur = sum(e - s for s, e, _ in rows)
-    lines = [f"total: {total} · dernières 24 h: {len(rows)} ({int(dur // 60)} min cumulées)"]
-    if rows:
-        s, e, kind = rows[0]
+    ).fetchone()
+    lines = [f"total: {total} lignes · dernières 24 h: {n24} lignes ({int(dur24 // 60)} min cumulées)"]
+    row = conn.execute(
+        "SELECT start_ts, end_ts, kind FROM gaps ORDER BY start_ts DESC LIMIT 1"
+    ).fetchone()
+    if row:
+        s, e, kind = row
         lines.append(f"  dernier : {time.strftime('%H:%M', time.localtime(s))}→{time.strftime('%H:%M', time.localtime(e))} "
                      f"({int((e - s) // 60)} min, {kind})")
     return lines
@@ -90,7 +92,7 @@ def build_diag(conn, settings, now: float = None) -> str:
 
     parts = ["🩺 /diag — " + time.strftime("%d/%m %H:%M UTC", time.gmtime(now))]
     parts.append("⚙️ Process :\n" + "\n".join("- " + l for l in _process_info(conn, settings)))
-    parts.append("🔌 Sources (live) :\n" + health.build_health_section(settings, now))
+    parts.append(health.build_health_section(settings, now))  # inclut déjà son titre « 🔌 Sources »
     rates = _rates(conn, now)
     src = health.source_counts(settings.journal_dir, now, window_s=3600.0)
     parts.append(
