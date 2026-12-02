@@ -762,6 +762,19 @@ class TestWsHealthAlert(unittest.TestCase):
         self.assertIn("de nouveau actif", sent[-1])
         self.assertTrue(any(e["type"] == "ws_recovered" for e in journal.events))
 
+    def test_no_alert_when_no_event_yet_but_process_young(self):
+        # après un /maj, le 1er événement WS peut mettre >60 s à arriver : pas de fausse alerte
+        col, conn, journal = make_collector(FakeDex({}))
+        sent = []
+        col._notify_owner = sent.append
+        col._ws_last_seen = {"tokens": None, "trades": None}
+        col._started_at = 1000.0
+        col._check_ws_health(1000.0 + 100)  # process jeune (< 2x60 s) : on attend
+        self.assertEqual(sent, [])
+        col._check_ws_health(1000.0 + 200)  # process vieux, toujours rien reçu : alerte
+        self.assertEqual(len(sent), 2)
+        self.assertIn("jamais reçu", sent[0])
+
     def test_no_alert_when_healthy(self):
         col, conn, journal = make_collector(FakeDex({}))
         sent = []

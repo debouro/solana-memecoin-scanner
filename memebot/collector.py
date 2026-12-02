@@ -199,7 +199,8 @@ class Collector:
         self._sol_price = None
         self._sol_price_ts = 0.0
         self._stop = Path(settings.stop_file)
-        self._ws_last_seen = {"tokens": time.time(), "trades": time.time()}
+        self._ws_last_seen = {"tokens": None, "trades": None}  # None = aucun événement reçu pour l'instant
+        self._started_at = time.time()
         self._ws_alerted = set()  # flux déjà signalé coupé (évite le spam)
 
     def sol_price_usd(self):
@@ -389,12 +390,21 @@ class Collector:
         plus de ws_alert_down_s, et message de rétablissement quand il revient."""
         down_s = getattr(self.s, "ws_alert_down_s", 60.0)
         for stream, last in self._ws_last_seen.items():
-            silent = ts - last
+            if last is None:
+                # pas encore de premier événement : on n'alerte que si le process tourne
+                # depuis plus de 2x le seuil (démarrage lent du WS après un /maj)
+                if ts - self._started_at < 2 * down_s:
+                    continue
+                silent = ts - self._started_at
+                last_txt = "jamais reçu"
+            else:
+                silent = ts - last
+                last_txt = time.strftime("%H:%M:%S", time.localtime(last))
             if silent > down_s and stream not in self._ws_alerted:
                 self._ws_alerted.add(stream)
                 self._notify_owner(
                     f"⚠️ Flux WS « {stream} » coupé depuis {int(silent)} s "
-                    f"(dernier événement {time.strftime('%H:%M:%S', time.localtime(last))})."
+                    f"(dernier événement {last_txt})."
                 )
                 self.journal.append({"type": "ws_down_alert", "stream": stream,
                                      "silent_s": int(silent), "ts": ts})
@@ -809,6 +819,13 @@ class Collector:
                         break
                     n_events += 1
                     self._ws_last_seen["trades"] = time.time()
+                    # stats AVANT le filtre des coins suivis : ws_stats mesure la vie du flux, pas le volume utile
+                    now = time.time()
+                    if now - last_stats >= 60:
+                        self.journal.append({"type": "ws_stats", "stream": "trades",
+                                             "events": n_events, "inserted": n_trades, "ts": now})
+                        n_events = n_trades = 0
+                        last_stats = now
                     mint = event.get("mint")
                     if mint not in self._tracked_mints:
                         continue  # coin non suivi : on ignore (sinon le flux global ferait exploser la mémoire)
@@ -817,12 +834,6 @@ class Collector:
                         if len(pending) >= 100:
                             n_trades += self._flush_trades(pending)
                             pending.clear()
-                    now = time.time()
-                    if now - last_stats >= 60:
-                        self.journal.append({"type": "ws_stats", "stream": "trades",
-                                             "events": n_events, "inserted": n_trades, "ts": now})
-                        n_events = n_trades = 0
-                        last_stats = now
                 if pending:
                     n_trades += self._flush_trades(pending)
                     pending.clear()
