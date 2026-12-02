@@ -40,11 +40,12 @@ def _error_summary(journal_dir, now: float, window_s: float = 3600.0, max_exampl
 
 def _gaps_summary(conn, now: float) -> list:
     total = conn.execute("SELECT COUNT(*) FROM gaps").fetchone()[0]
-    n24, dur24 = conn.execute(
-        "SELECT COUNT(*), COALESCE(SUM(end_ts - start_ts), 0) FROM gaps WHERE start_ts > ?",
-        (now - 86400.0,),
-    ).fetchone()
-    lines = [f"total: {total} lignes · dernières 24 h: {n24} lignes ({int(dur24 // 60)} min cumulées)"]
+    # un trou = une ligne PAR COIN : on compte les épisodes distincts (start,end,kind) pour la durée
+    episodes = conn.execute(
+        "SELECT DISTINCT start_ts, end_ts, kind FROM gaps WHERE start_ts > ?", (now - 86400.0,)
+    ).fetchall()
+    dur24 = sum(e - s for s, e, _ in episodes)
+    lines = [f"total: {total} lignes · dernières 24 h: {len(episodes)} épisode(s) de trou ({int(dur24 // 60)} min cumulées)"]
     row = conn.execute(
         "SELECT start_ts, end_ts, kind FROM gaps ORDER BY start_ts DESC LIMIT 1"
     ).fetchone()
