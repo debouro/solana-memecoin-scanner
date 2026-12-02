@@ -1,0 +1,105 @@
+"""État des sources de collecte pour /status : compteurs par source (journal, dernière heure)
+et statut live (ping HTTP pour l'API pump.fun et DexScreener, fraîcheur WS depuis le journal).
+Lecture seule."""
+
+import gzip
+import json
+import time
+from pathlib import Path
+
+import requests
+
+
+def _journal_files_covering(journal_dir: Path, since_ts: float, now_ts: float) -> list:
+    """Fichiers horaires du journal couvrant [since_ts, now_ts] (inclus)."""
+    import datetime as _dt
+    start = _dt.datetime.fromtimestamp(since_ts, tz=_dt.timezone.utc).replace(minute=0, second=0, microsecond=0)
+    end = _dt.datetime.fromtimestamp(now_ts, tz=_dt.timezone.utc)
+    files = []
+    h = start
+    while h <= end:
+        p = journal_dir / f"{h.strftime('%Y%m%d%H')}.jsonl.gz"
+        if p.exists():
+            files.append(p)
+        h += _dt.timedelta(hours=1)
+    return sorted(files)
+
+
+def _iter_events(journal_dir, since_ts: float, now_ts: float = None):
+    now_ts = time.time() if now_ts is None else now_ts
+    for p in _journal_files_covering(Path(journal_dir), since_ts, now_ts):
+        try:
+            with gzip.open(p, "rt", encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if line:
+                        try:
+                            ev = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if ev.get("ts", 0) >= since_ts:
+                            yield ev
+        except OSError:
+            continue
+
+
+def source_counts(journal_dir, now: float, window_s: float = 3600.0) -> dict:
+    """Nb de nouveaux coins par source sur la fenêtre : pumpportal_ws / http_backfill / dexscreener_boosts."""
+    counts = {"pumpportal_ws": 0, "http_backfill": 0, "dexscreener_boosts": 0}
+    for ev in _iter_events(journal_dir, now - window_s, now):
+        if ev.get("type") != "new_token":
+            continue
+        src = ev.get("event", {}).get("source") or "pumpportal_ws"
+        counts[src] = counts.get(src, 0) + 1
+    return counts
+
+
+def ws_freshness(journal_dir, now: float) -> dict:
+    """Âge (s) du dernier événement WS par flux, d'après le journal : {stream: age_s}."""
+    last = {}
+    errors = 0
+    for ev in _iter_events(journal_dir, now - 3600.0, now):
+        if ev.get("type") == "ws_stats":
+            last[ev.get("stream", "?")] = max(last.get(ev.get("stream", "?"), 0), ev["ts"])
+        elif ev.get("type") == "ws_error":
+            errors += 1
+    return {s: now - ts for s, ts in last.items()}, errors
+
+
+def http_ping(url: str, timeout_s: float = 5.0) -> tuple:
+    """(ok, détail) : GET léger, lecture seule."""
+    t0 = time.time()
+    try:
+        r = requests.get(url, timeout=timeout_s)
+        ms = int((time.time() - t0) * 1000)
+        return r.status_code == 200, f"HTTP {r.status_code} en {ms} ms"
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {str(exc)[:80]}"
+
+
+def build_health_section(settings, now: float = None) -> str:
+    now = time.time() if now is None else now
+    counts = source_counts(settings.journal_dir, now)
+    fresh, ws_errors = ws_freshness(settings.journal_dir, now)
+
+    def fmt_age(age):
+        return "jamais reçu" if age is None else f"il y a {int(age)} s"
+
+    lines = ["🔌 Sources (dernière heure) :"]
+    for stream in ("tokens", "trades"):
+        age = fresh.get(stream)
+        state = "🔴 muet" if (age is not None and age > getattr(settings, "ws_alert_down_s", 60.0)) else "🟢 actif"
+        lines.append(f"- PumpPortal WS {stream} : {state} (dernier evt {fmt_age(age)})")
+    if ws_errors:
+        lines.append(f"  · {ws_errors} erreur(s) WS sur 1 h (reconnexions)")
+    lines.append(f"  · coins/1h : PumpPortal {counts['pumpportal_ws']} · API pump.fun {counts['http_backfill']} · DexScreener {counts['dexscreener_boosts']}")
+
+    api_url = (settings.pumpfun_api_urls[0] if settings.pumpfun_api_urls else "") + \
+        "/coins?limit=1&offset=0&sort=created_timestamp&order=DESC&includeNsfw=true"
+    ok, detail = http_ping(api_url, timeout_s=settings.request_timeout_s)
+    lines.append(f"- API pump.fun (backfill) : {'🟢' if ok else '🔴'} {detail}")
+
+    dex_url = f"{settings.dexscreener_base_url}/token-boosts/latest/v1"
+    ok, detail = http_ping(dex_url, timeout_s=settings.request_timeout_s)
+    lines.append(f"- DexScreener (boosts) : {'🟢' if ok else '🔴'} {detail}")
+    return "\n".join(lines)
