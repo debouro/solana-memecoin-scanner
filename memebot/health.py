@@ -77,8 +77,8 @@ def http_ping(url: str, timeout_s: float = 5.0, expect_json: bool = False) -> tu
             return False, f"HTTP {r.status_code} en {ms} ms"
         if expect_json:
             try:
-                json.loads(r.text[:10000])
-            except json.JSONDecodeError:
+                r.json()  # corps complet (tronquer casserait le parsing des grosses réponses)
+            except ValueError:
                 return False, f"HTTP 200 mais corps non-JSON (challenge ?) en {ms} ms"
         return True, f"HTTP 200 en {ms} ms"
     except Exception as exc:
