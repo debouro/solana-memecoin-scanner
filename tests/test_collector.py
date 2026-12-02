@@ -809,6 +809,26 @@ class TestWsHealthAlert(unittest.TestCase):
         self.assertEqual(len(sent), 2)
         self.assertIn("jamais reçu", sent[0])
 
+    def test_api_health_alert_et_recovery(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        sent = []
+        col._notify_owner = sent.append
+        col._started_at = 1000.0
+        col._api_last_ok_ts = 1000.0
+        col._check_api_health(1000.0 + 30)  # OK, sous le seuil (180 s par défaut)
+        self.assertEqual(sent, [])
+        col._check_api_health(1000.0 + 200)  # panne > 180 s -> alerte
+        self.assertEqual(len(sent), 1)
+        self.assertIn("API pump.fun", sent[0])
+        col._check_api_health(1000.0 + 210)  # toujours down : pas de doublon
+        self.assertEqual(len(sent), 1)
+        col._api_last_ok_ts = 1210.0  # l'API répond à nouveau
+        col._check_api_health(1210.0 + 5)  # recovery
+        self.assertEqual(len(sent), 2)
+        self.assertIn("de nouveau disponible", sent[1])
+        self.assertTrue(any(e["type"] == "api_down_alert" for e in journal.events))
+        self.assertTrue(any(e["type"] == "api_recovered" for e in journal.events))
+
     def test_no_alert_when_healthy(self):
         col, conn, journal = make_collector(FakeDex({}))
         sent = []

@@ -202,6 +202,8 @@ class Collector:
         self._ws_last_seen = {"tokens": None, "trades": None}  # None = aucun événement reçu pour l'instant
         self._started_at = time.time()
         self._ws_alerted = set()  # flux déjà signalé coupé (évite le spam)
+        self._api_last_ok_ts = None  # dernière réponse JSON valide de l'API pump.fun
+        self._api_alerted = False
 
     def sol_price_usd(self):
         now = time.time()
@@ -412,6 +414,29 @@ class Collector:
                 self._ws_alerted.discard(stream)
                 self._notify_owner(f"✅ Flux WS « {stream} » de nouveau actif.")
                 self.journal.append({"type": "ws_recovered", "stream": stream, "ts": ts})
+
+    def _check_api_health(self, ts: float) -> None:
+        """Alerte Telegram si l'API pump.fun (backfill) ne répond plus depuis > api_alert_down_s,
+        et message de rétablissement quand elle répond à nouveau (une fois par épisode)."""
+        down_s = getattr(self.s, "api_alert_down_s", 180.0)
+        last = self._api_last_ok_ts
+        if last is None:
+            if ts - self._started_at < 2 * down_s:
+                return  # démarrage : on attend avant de crier au loup
+            silent = ts - self._started_at
+        else:
+            silent = ts - last
+        if silent > down_s and not self._api_alerted:
+            self._api_alerted = True
+            self._notify_owner(
+                f"⚠️ API pump.fun (backfill) indisponible depuis {int(silent)} s — "
+                "si le WS PumpPortal coupe en même temps, les créations ne seront plus rattrapées."
+            )
+            self.journal.append({"type": "api_down_alert", "silent_s": int(silent), "ts": ts})
+        elif silent <= down_s and self._api_alerted:
+            self._api_alerted = False
+            self._notify_owner("✅ API pump.fun (backfill) de nouveau disponible.")
+            self.journal.append({"type": "api_recovered", "ts": ts})
 
     def _watch_sender(self):
         def send(chat_id, text_html, buttons):
@@ -645,8 +670,10 @@ class Collector:
                 break
             try:
                 await asyncio.to_thread(self.backfill_new_tokens, time.time())
+                self._api_last_ok_ts = time.time()  # l'API a répondu (JSON valide)
             except Exception as exc:  # API down : on journalise, on réessaiera au prochain cycle
                 self.journal.append({"type": "backfill_error", "error": str(exc), "ts": time.time()})
+            self._check_api_health(time.time())
 
     TRADE_COINS_PER_CYCLE = 50
     TRADE_SIG_LIMIT = 8
