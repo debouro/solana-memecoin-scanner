@@ -1,6 +1,13 @@
 """Profil des gems : à partir des étiquettes (gem/dead), compare toutes les features
-enregistrées à t0 (instantané de décision + signaux) entre gagnants et perdants,
-pour faire émerger les critères communs des gems (classés par lift)."""
+enregistrées à t0 (instantané de décision + signaux + métadonnées IPFS enrichies hors ligne)
+entre gagnants et perdants, pour faire émerger les critères communs des gems (classés par lift).
+
+Les features meta:* viennent de la table coin_meta (commande enrich-meta, métadonnée immutable
+fixée à la création du coin) : elles étaient connues AVANT la décision à 12k$ -> aucun lookahead.
+Un coin sans meta lue reste absent de ces features (NULL, jamais 0).
+"""
+
+from . import db
 
 
 def gem_profile(conn) -> dict:
@@ -33,6 +40,20 @@ def gem_profile(conn) -> dict:
         if mint in labeled and as_of is not None and labeled[mint]["t_dec"] is not None \
                 and abs(as_of - labeled[mint]["t_dec"]) < 1.0 and value is not None:
             feats[mint][f"sig:{name}"] = value
+
+    # métadonnées IPFS enrichies hors ligne (connues dès la création -> valides à t0).
+    # Sémantique : une ligne coin_meta = métadonnée lue (champ NULL = "absent chez le créateur" -> 0) ;
+    # un coin ABSENT de coin_meta = métadonnée inconnue -> feature laissée à NULL (jamais 0).
+    if db.has_table(conn, "coin_meta"):
+        for mint, tw, tg, web, desc in conn.execute(
+            "SELECT mint, twitter, telegram, website, description FROM coin_meta"
+        ):
+            if mint not in labeled:
+                continue
+            feats[mint]["meta:has_twitter"] = 1.0 if tw else 0.0
+            feats[mint]["meta:has_telegram"] = 1.0 if tg else 0.0
+            feats[mint]["meta:has_website"] = 1.0 if web else 0.0
+            feats[mint]["meta:desc_len"] = float(len(desc or ""))
 
     # stats par feature
     names = sorted({k for f in feats.values() for k in f})

@@ -101,6 +101,18 @@ class Settings:
     # Filet de secours DexScreener (tokens boostés) si l'API pump.fun est bloquée pour notre IP
     new_token_backfill_boosts: bool = _env_bool("NEW_TOKEN_BACKFILL_BOOSTS", True)
     new_token_backfill_boosts_limit: int = _env_int("NEW_TOKEN_BACKFILL_BOOSTS_LIMIT", 25)
+    # Enrichissement HORS LIGNE des métadonnées IPFS (commande enrich-meta, après la collecte).
+    # ipfs.io/dweb.link sont sunsetés (service-worker only) -> gateways Pinata/Aleph/Filebase.
+    ipfs_gateways: tuple = tuple(
+        u.strip()
+        for u in _env_str(
+            "IPFS_GATEWAYS",
+            "https://gateway.pinata.cloud,https://ipfs.aleph.cloud,https://ipfs.filebase.io",
+        ).split(",")
+        if u.strip()
+    )
+    meta_enrich_limit: int = _env_int("META_ENRICH_LIMIT", 5000)
+    meta_enrich_sleep_s: float = _env_float("META_ENRICH_SLEEP_S", 0.2)
     dexscreener_base_url: str = _env_str("DEXSCREENER_BASE_URL", "https://api.dexscreener.com")
     coingecko_base_url: str = _env_str("COINGECKO_BASE_URL", "https://api.coingecko.com/api/v3")
 
