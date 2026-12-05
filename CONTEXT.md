@@ -51,3 +51,4 @@ Contexte : collecte 1 arrêtée et archivée (run1.db) — trop de rugs non filt
 **Snapshots enrichis au seuil 12k$** (au moment T, pas de fuite) : holders, creator_share, top10_weight (getTokenLargestAccounts), fees_paid_sol (solde compte bonding curve), dust_wallet_pct (scan top ~200 holders, getMultipleAccounts).
 
 **Flag rug dans analyze** (exclusion échantillon verdict) : creator_share>25% OU top10>55% OU fees_paid<4 SOL OU fresh_holdings>seuil calibré OU dust_wallet_pct>seuil calibré OU bundle OU pnl<-90%. Objectif : ≤10% de rugs parmi les labels (collecte 1: ~10% de pnl<-90%).
+- **2026-12-05 (nuit)** : collecte 1 arrêtée (STOP) et archivée (run1.db / run1-journal). Clés free prêtes : Helius (créée), Alchemy (à créer demain). Demain : le propriétaire propose un filtre de surveillance des jeunes coins (création → seuil) ; puis implémentation du plan collecte 2.
