@@ -17,8 +17,8 @@ class TestVelocityFilter(unittest.TestCase):
                          conn.execute("SELECT status FROM coins WHERE mint=?", (mint,)).fetchone()[0], "active")
         col.process_coin(mint, 1000.0 + 301, raw)   # > 5 min, toujours < 6k$
         status = conn.execute("SELECT status FROM coins WHERE mint=?", (mint,)).fetchone()[0]
-        self.assertEqual(status, "dead")
-        self.assertTrue(any(e.get("type") == "velocity_filter_dead" for e in journal.events))
+        self.assertEqual(status, "out")
+        self.assertTrue(any(e.get("type") == "velocity_filter_out" for e in journal.events))
 
     def test_coin_atteignant_6k_rapidement_reste_actif(self):
         col, conn, journal = make_collector(FakeDex({}))

@@ -95,7 +95,7 @@ class TestAnalyzePipeline(unittest.TestCase):
     def test_filtered_coins_dead_rug_get_no_label(self):
         # un coin filtré par le collecteur (vélocité -> 'dead', rug-check -> 'rug') ne doit
         # JAMAIS recevoir d'étiquette ni de signaux, même s'il a un snapshot de seuil
-        for mint, status in (("MintD", "dead"), ("MintR", "rug")):
+        for mint, status in (("MintD", "out"), ("MintR", "rug")):
             db.insert_coin(self.conn, mint, "X", "X", "C", 900.0, curve_type="standard")
             db.set_status(self.conn, mint, status)
             db.insert_snapshot(self.conn, mint=mint, ts=1000.0, trigger="mcap_12000",

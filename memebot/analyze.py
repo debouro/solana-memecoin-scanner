@@ -34,7 +34,7 @@ def run_labels(conn, settings) -> int:
     ).fetchall():
         if curve_type != "standard":
             continue  # mayhem / hors SOL / inconnu : enregistrés, mais exclus de l'analyse
-        if status in ("dead", "rug"):
+        if status in ("out", "rug"):
             continue  # filtré par le collecteur (vélocité / rug-check) : jamais d'étiquette
         t_dec = decision_time(conn, mint, threshold)
         series = price_series_for(conn, mint)
@@ -69,7 +69,7 @@ def run_signals(conn, settings) -> int:
     for mint, curve_type, status in conn.execute("SELECT mint, curve_type, status FROM coins").fetchall():
         if curve_type != "standard":
             continue  # idem : seuls les coins standard prouvés sont analysés
-        if status in ("dead", "rug"):
+        if status in ("out", "rug"):
             continue  # filtré par le collecteur : jamais de signaux
         t_dec = decision_time(conn, mint, threshold)
         if t_dec is None:

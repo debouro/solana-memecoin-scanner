@@ -401,8 +401,8 @@ class Collector:
         if mint in self._reached_velocity:
             return
         if ts - created_at >= getattr(self.s, "velocity_window_s", 300.0):
-            db.set_status(self.conn, mint, "dead")
-            self.journal.append({"type": "velocity_filter_dead", "mint": mint,
+            db.set_status(self.conn, mint, "out")
+            self.journal.append({"type": "velocity_filter_out", "mint": mint,
                                  "age_s": int(ts - created_at), "mcap_usd": mcap_usd, "ts": ts})
 
     def _rug_check_at_decision(self, mint: str, ts: float, triggers) -> None:
