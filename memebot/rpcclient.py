@@ -20,11 +20,18 @@ class RpcClient:
         self._last = 0.0
         self._lock = threading.Lock()  # appels potentiellement parallèles (batchs concurrents)
 
-    def _next_url(self):
+    def _ordered_urls(self, prefer=None):
+        if prefer:
+            matching = [u for u in self.urls if prefer in u]
+            others = [u for u in self.urls if prefer not in u]
+            return matching + others  # le préféré d'abord, le reste en secours
+        return self.urls
+
+    def _next_url(self, prefer=None):
         with self._lock:
-            url = self.urls[self._idx % len(self.urls)]
             self._idx += 1
-            return url
+            ordered = self._ordered_urls(prefer)
+            return ordered[self._idx % len(ordered)]
 
     def _pace(self):
         with self._lock:
@@ -33,13 +40,15 @@ class RpcClient:
                 time.sleep(self.min_interval - gap)
             self._last = time.time()
 
-    def post(self, method: str, params: list):
+    def post(self, method: str, params: list, prefer: str = None):
         """POST JSON-RPC. Retry avec backoff sur 429/5xx/erreur réseau (endpoint suivant à chaque fois).
+        `prefer` = sous-chaîne du host préféré (ex: "helius") : essayé d'abord, les autres en secours.
         Une erreur JSON-RPC valide ("error") est levée immédiatement, sans retry."""
         last_exc = None
+        ordered = self._ordered_urls(prefer)
         for attempt in range(self.max_retries + 1):
             self._pace()
-            url = self._next_url()
+            url = ordered[attempt % len(ordered)]  # essaie le préféré d'abord, puis les autres
             try:
                 r = self.session.post(
                     url,

@@ -23,13 +23,13 @@ class SolanaRpcSource:
         addr, _ = Pubkey.find_program_address([b"bonding-curve", bytes(mint_pk)], program)
         return str(addr)
 
-    def _post(self, method: str, params: list):
-        return self.client.post(method, params)
+    def _post(self, method: str, params: list, prefer: str = None):
+        return self.client.post(method, params, prefer=prefer)
 
     def get_bonding_curve(self, mint: str):
         """Données brutes (bytes) du compte bonding curve, ou None si le compte n'existe pas."""
         addr = self.bonding_curve_address(mint)
-        result = self._post("getAccountInfo", [addr, {"encoding": "base64"}])
+        result = self._post("getAccountInfo", [addr, {"encoding": "base64"}], prefer="alchemy")
         value = result.get("value")
         if value is None:
             return None
@@ -42,7 +42,7 @@ class SolanaRpcSource:
         opts = {"limit": limit}
         if until:
             opts["until"] = until
-        result = self._post("getSignaturesForAddress", [addr, opts])
+        result = self._post("getSignaturesForAddress", [addr, opts], prefer="helius")
         return [s["signature"] for s in result]
 
     def get_transaction(self, signature: str):
@@ -51,7 +51,7 @@ class SolanaRpcSource:
         # pump.fun émet des tx v1 -> maxSupportedTransactionVersion=1, avec repli sur 0.
         for mstv in (1, 0):
             try:
-                return self._post("getTransaction", [signature, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": mstv}])
+                return self._post("getTransaction", [signature, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": mstv}], prefer="helius")
             except RpcError as exc:
                 if "version" in str(exc).lower() and mstv == 1:
                     continue
@@ -60,7 +60,7 @@ class SolanaRpcSource:
 
     def get_account_lamports(self, addr: str):
         """Lamports du compte (solde SOL) — sert à lire les fees payés sur la bonding curve."""
-        result = self._post("getAccountInfo", [addr, {"encoding": "base64"}])
+        result = self._post("getAccountInfo", [addr, {"encoding": "base64"}], prefer="alchemy")
         value = result.get("value")
         return value.get("lamports") if value else None
 
@@ -69,7 +69,7 @@ class SolanaRpcSource:
         out = {}
         for i in range(0, len(pubkeys), chunk):
             part = pubkeys[i : i + chunk]
-            result = self._post("getMultipleAccounts", [part, {"encoding": "base64"}])
+            result = self._post("getMultipleAccounts", [part, {"encoding": "base64"}], prefer="alchemy")
             for pk, acc in zip(part, result.get("value", [])):
                 out[pk] = acc.get("lamports") if acc else 0
         return out
@@ -81,7 +81,7 @@ class SolanaRpcSource:
             part = mints[i : i + chunk]
             addr_to_mint = {self.bonding_curve_address(m): m for m in part}
             addrs = list(addr_to_mint)
-            result = self._post("getMultipleAccounts", [addrs, {"encoding": "base64"}])
+            result = self._post("getMultipleAccounts", [addrs, {"encoding": "base64"}], prefer="alchemy")
             for addr, acc in zip(addrs, result.get("value", [])):
                 mint = addr_to_mint.get(addr)
                 out[mint] = base64.b64decode(acc["data"][0]) if acc else None

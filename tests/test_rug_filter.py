@@ -150,3 +150,26 @@ class TestRugRateMetric(unittest.TestCase):
         self.assertAlmostEqual(stats["rug_rate_pct"], 50.0)  # 1 rug / (1 label + 1 rug)
         txt = progress.format_progression(stats)
         self.assertIn("taux de rug 50.0 %", txt)
+
+
+class TestRpcRouting(unittest.TestCase):
+    def test_prefer_helius_pour_les_trades(self):
+        from memebot.rpcclient import RpcClient
+        calls = []
+
+        class FakeSession:
+            def post(self, url, json=None, timeout=None):
+                calls.append(url)
+                class R:
+                    status_code = 200
+                    def raise_for_status(self): pass
+                    def json(self): return {"result": []}
+                return R()
+
+        c = RpcClient(["https://api.mainnet-beta.solana.com",
+                       "https://mainnet.helius-rpc.com/?api-key=K",
+                       "https://solana-mainnet.g.alchemy.com/v2/Y"], FakeSession())
+        c.post("getSignaturesForAddress", ["x"], prefer="helius")
+        c.post("getMultipleAccounts", ["x"], prefer="alchemy")
+        self.assertIn("helius", calls[0])
+        self.assertIn("alchemy", calls[1])
