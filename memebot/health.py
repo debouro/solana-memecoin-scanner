@@ -85,6 +85,34 @@ def http_ping(url: str, timeout_s: float = 5.0, expect_json: bool = False) -> tu
         return False, f"{type(exc).__name__}: {str(exc)[:80]}"
 
 
+def rpc_ping(url: str, timeout_s: float = 5.0) -> tuple:
+    """Ping RPC (getHealth, 1 crédit) : (ok, détail)."""
+    t0 = time.time()
+    try:
+        r = requests.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "getHealth"}, timeout=timeout_s)
+        ms = int((time.time() - t0) * 1000)
+        if r.status_code != 200:
+            return False, f"HTTP {r.status_code} en {ms} ms"
+        data = r.json()
+        if data.get("error"):
+            return False, f"erreur RPC ({str(data['error'])[:50]}) en {ms} ms"
+        return data.get("result") == "ok", f"{'ok' if data.get('result') == 'ok' else data.get('result')} en {ms} ms"
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {str(exc)[:60]}"
+
+
+def _rpc_label(url: str) -> str:
+    from urllib.parse import urlparse
+    host = urlparse(url).netloc
+    if "helius" in host:
+        return "Helius"
+    if "alchemy" in host:
+        return "Alchemy"
+    if "tatum" in host:
+        return "Tatum"
+    return host
+
+
 def build_health_section(settings, now: float = None) -> str:
     now = time.time() if now is None else now
     counts = source_counts(settings.journal_dir, now)
@@ -112,6 +140,10 @@ def build_health_section(settings, now: float = None) -> str:
     dex_url = f"{settings.dexscreener_base_url}/token-boosts/latest/v1"
     ok, detail = http_ping(dex_url, timeout_s=settings.request_timeout_s, expect_json=True)
     lines.append(f"- DexScreener (boosts) : {'🟢' if ok else '🔴'} {detail}")
+
+    for url in getattr(settings, "solana_rpc_urls", ()) or ():
+        ok, detail = rpc_ping(url, timeout_s=settings.request_timeout_s)
+        lines.append(f"- RPC {_rpc_label(url)} : {'🟢' if ok else '🔴'} {detail}")
 
     lines.append(f"· coins/1h : PumpPortal {counts['pumpportal_ws']} · API pump.fun {counts['http_backfill']} · DexScreener {counts['dexscreener_boosts']}")
     return "\n".join(lines)

@@ -72,14 +72,23 @@ class TestHealth(unittest.TestCase):
         s = SimpleNamespace(journal_dir=str(self.dir), ws_alert_down_s=60.0,
                             pumpfun_api_urls=("https://pump.fun/api",),
                             dexscreener_base_url="https://api.dexscreener.com",
+                            solana_rpc_urls=("https://api.mainnet-beta.solana.com",
+                                             "https://mainnet.helius-rpc.com/?api-key=X",
+                                             "https://solana-mainnet.g.alchemy.com/v2/Y"),
                             request_timeout_s=3.0)
-        with mock.patch("memebot.health.requests.get") as g:
+        with mock.patch("memebot.health.requests.get") as g, \
+             mock.patch("memebot.health.requests.post") as p:
             g.return_value.status_code = 200
+            p.return_value.status_code = 200
+            p.return_value.json.return_value = {"result": "ok"}
             txt = health.build_health_section(s, now=self.now)
         self.assertIn("PumpPortal WS tokens", txt)
         self.assertIn("PumpPortal 1", txt)  # 1 coin/1h via WS
         self.assertIn("API pump.fun", txt)
         self.assertIn("DexScreener", txt)
+        self.assertIn("RPC Helius", txt)
+        self.assertIn("RPC Alchemy", txt)
+        self.assertIn("api.mainnet-beta.solana.com", txt)
         # le flux trades n'a aucune stat dans le journal -> affiché muet, pas "actif"
         self.assertIn("WS trades : 🔴 muet (dernier evt aucun evt sur 1 h)", txt)
 
