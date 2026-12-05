@@ -15,7 +15,7 @@ PROFILE_A_ZONE_MAX_USD = 20000.0
 PROFILE_A_MIN_HOLDERS = 100
 PROFILE_A_MAX_DEV_PCT = 10.0
 TOP10_RULE_PCT = 25.0
-FEES_RULE_MIN_SOL = 4.0    # fees payées à 12k$ < 4 SOL -> suspect (meme seuil que rug.py)
+FEES_RULE_MIN_SOL = 2.0    # fees payées à 12k$ < 2 SOL -> suspect (meme seuil que rug.py)
 DUST_RULE_MAX_PCT = 50.0   # >= 50 % de wallets poussière -> suspect (meme seuil que rug.py)
 
 

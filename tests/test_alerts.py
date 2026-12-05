@@ -119,7 +119,7 @@ class TestFormatAlert(unittest.TestCase):
     def test_auditor_fees_dust_rug(self):
         info = {"name": "X", "fees_paid_sol": 1.2, "dust_wallet_pct": 68.0}
         text, _ = format_alert("M", info, status="confirmé")
-        self.assertIn("├ Fees ❌ 1.20 SOL (rug si < 4 SOL)", text)
+        self.assertIn("├ Fees ❌ 1.20 SOL (rug si < 2 SOL)", text)
         self.assertIn("├ Dust wallets ❌ 68,00 % (rug si ≥ 50 %)", text)
 
     def test_auditor_fees_dust_missing(self):
