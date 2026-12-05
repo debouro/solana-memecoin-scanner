@@ -849,9 +849,17 @@ class Collector:
             (ts - 7200, ts - 21600),
         ).fetchall()
         # Ciblage collecte 2 : on ne backfill les trades que des coins ayant franchi le seuil de
-        # vélocité (6k$) — les autres sont 'out' et ne nous intéressent pas (économie de crédits RPC)
+        # vélocité (6k$) — les autres sont 'out' et ne nous intéressent pas (économie de crédits RPC).
+        # Éligibilité persistante : snapshot en base avec mcap >= 6k$ (survit aux redémarrages,
+        # contrairement à _last_mcap qui est vide juste après un restart) OU mcap récente en mémoire.
         vel = getattr(self.s, "velocity_mcap_usd", 6000.0)
-        rows = [r for r in rows if (self._last_mcap.get(r[0]) or 0.0) >= vel]
+        rows = [
+            r for r in rows
+            if (self._last_mcap.get(r[0]) or 0.0) >= vel
+            or self.conn.execute(
+                "SELECT 1 FROM snapshots WHERE mint=? AND mcap_usd>=? LIMIT 1", (r[0], vel)
+            ).fetchone()
+        ]
         if not rows:
             return
         start = self._trade_cycle % len(rows)

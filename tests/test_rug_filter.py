@@ -173,3 +173,20 @@ class TestRpcRouting(unittest.TestCase):
         c.post("getMultipleAccounts", ["x"], prefer="alchemy")
         self.assertIn("helius", calls[0])
         self.assertIn("alchemy", calls[1])
+
+
+class TestBackfillEligibilityPersistante(unittest.TestCase):
+    def test_eligibilite_via_snapshot_survit_au_restart(self):
+        # après un redémarrage, _last_mcap est vide : l'éligibilité doit venir des snapshots en base
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = FakeRpcPoll(curves={})
+        now = 100000.0
+        db.insert_coin(conn, "HOT", "H", "H", "cr", now - 3600, curve_type="standard")
+        db.insert_snapshot(conn, mint="HOT", ts=now - 100, trigger="mcap_12000",
+                           mcap_usd=13000.0, price_usd=1e-5, holders=10,
+                           top10_weight=0.2, creator_share=0.05)
+        db.insert_coin(conn, "COLD", "C", "C", "cr", now - 3600, curve_type="standard")
+        # PAS de _last_mcap renseigné (simule un restart)
+        col._poll_trades(now)
+        self.assertIn("HOT", col.rpc.sig_mints)
+        self.assertNotIn("COLD", col.rpc.sig_mints)
