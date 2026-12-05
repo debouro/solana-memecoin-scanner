@@ -85,13 +85,18 @@ def curve_diag(bc: BondingCurve) -> str:
             f"(vtr={bc.virtual_token_reserves}, vsr={bc.virtual_sol_reserves}, k0 attendu={k0})")
 
 
-def fees_paid_sol(account_lamports: int, bc: BondingCurve):
-    """Fees payés sur la bonding curve = solde du compte - réserve virtuelle SOL (en SOL).
-    Le solde du compte contient la liquidité déposée ; la part 'réserve virtuelle' n'est pas
-    des fees. None si incohérent."""
-    if account_lamports is None or account_lamports < bc.virtual_sol_reserves:
+RENT_EXEMPT_CURVE_LAMPORTS = 2_039_280  # minimum de rent du compte bonding curve (~0,002 SOL)
+
+
+def fees_paid_sol(account_lamports: int, bc: BondingCurve = None):
+    """Fees/liquidité déposés sur la bonding curve (en SOL) = solde du compte - rent.
+
+    Attention : les réserves virtuelles (bc.virtual_sol_reserves) ne sont PAS dans le compte
+    (elles sont virtuelles) — le solde réel = rent-exempt + SOL réellement déposés par les
+    acheteurs. C'est ce SOL réel qui constitue les 'fees paid' vus sur pump.fun."""
+    if account_lamports is None:
         return None
-    return (account_lamports - bc.virtual_sol_reserves) / LAMPORTS_PER_SOL
+    return max(0.0, (account_lamports - RENT_EXEMPT_CURVE_LAMPORTS) / LAMPORTS_PER_SOL)
 
 
 def price_lamports_per_raw_token(bc: BondingCurve):

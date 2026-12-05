@@ -87,7 +87,7 @@ class TestEnrichAtDecision(unittest.TestCase):
                             sol_amount=0.05, token_amount=10.0, trader=f"w{i}", is_creator=0)
         col.dexscreener = FakeDex({mint: 13000.0})
         col.rpc = FakeRpcPoll(curves={})
-        col.rpc.lamports = 30_000_000_000 + 8_000_000_000  # réserve virtuelle (30 SOL) + 8 SOL de fees
+        col.rpc.lamports = 2_039_280 + 8_000_000_000  # rent + 8 SOL déposés (fees)
         col.rpc.wallet_balances = {f"w{i}": 50_000_000 for i in range(5)}  # 0.05 SOL -> dust
         raw = make_account(3_300_000_000_000, 30_000_000_000, 0, 0, bonding.STANDARD_SUPPLY_RAW)
         col.process_coin(mint, 2000.0, raw, dex_fallback=True)
@@ -108,7 +108,7 @@ class TestEnrichAtDecision(unittest.TestCase):
                             sol_amount=0.1, token_amount=10.0, trader=f"v{i}", is_creator=0)
         col.dexscreener = FakeDex({mint: 13000.0})
         col.rpc = FakeRpcPoll(curves={})
-        col.rpc.lamports = 30_000_000_000 + 1_000_000_000  # 1 SOL de fees < 4 SOL
+        col.rpc.lamports = 2_039_280 + 1_000_000_000  # 1 SOL de fees < 4 SOL
         raw = make_account(3_300_000_000_000, 30_000_000_000, 0, 0, bonding.STANDARD_SUPPLY_RAW)
         col.process_coin(mint, 2000.0, raw, dex_fallback=True)
         status = conn.execute("SELECT status FROM coins WHERE mint=?", (mint,)).fetchone()[0]
