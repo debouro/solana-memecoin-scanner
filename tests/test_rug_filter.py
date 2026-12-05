@@ -129,3 +129,24 @@ class TestBackfillTradesCible(unittest.TestCase):
         col._poll_trades(now)
         self.assertIn("HOT", col.rpc.sig_mints)
         self.assertNotIn("COLDP", col.rpc.sig_mints)
+
+
+class TestRugRateMetric(unittest.TestCase):
+    def test_rug_rate_dans_progression(self):
+        from memebot import progress
+        col, conn, journal = make_collector(FakeDex({}))
+        for i in range(9):
+            db.insert_coin(conn, f"OK{i}", "C", "C", "cr", 900.0 + i, curve_type="standard")
+        db.insert_coin(conn, "RUGX", "C", "C", "cr", 950.0, curve_type="standard")
+        db.set_status(conn, "RUGX", "rug")
+        db.insert_coin(conn, "OUTX", "C", "C", "cr", 951.0, curve_type="standard")
+        db.set_status(conn, "OUTX", "out")
+        # 1 label gem pour le calcul
+        db.insert_label(conn, mint="OK0", t_decision=1000.0, label="gem",
+                        entry_price_usd=1e-6, exit_price_usd=2e-6, exit_ts=4600.0, pnl_pct=1.0)
+        stats = progress.progression(conn)
+        self.assertEqual(stats["rugs"], 1)
+        self.assertEqual(stats["out"], 1)
+        self.assertAlmostEqual(stats["rug_rate_pct"], 50.0)  # 1 rug / (1 label + 1 rug)
+        txt = progress.format_progression(stats)
+        self.assertIn("taux de rug 50.0 %", txt)

@@ -8,7 +8,7 @@ def progression(conn, decision_threshold_usd: float = 12000.0) -> dict:
     étiquettes, verdict, alertes de seuil actives."""
     trigger = f"mcap_{int(decision_threshold_usd)}"
     one = lambda sql, params=(): conn.execute(sql, params).fetchone()[0]
-    return {
+    stats = {
         "coins": one("SELECT COUNT(*) FROM coins"),
         "crossed_decision": one(
             "SELECT COUNT(DISTINCT s.mint) FROM snapshots s JOIN coins c ON c.mint=s.mint "
@@ -27,8 +27,13 @@ def progression(conn, decision_threshold_usd: float = 12000.0) -> dict:
         "signals": one("SELECT COUNT(*) FROM signals"),
         "watch_alerts_active": one("SELECT COUNT(*) FROM watch_alerts WHERE active=1"),
         "pools_ignores": int(db.get_meta(conn, "ignored_non_pump_pools") or 0),
+        "out": one("SELECT COUNT(*) FROM coins WHERE status='out'"),
+        "rugs": one("SELECT COUNT(*) FROM coins WHERE status='rug'"),
         "verdict": (db.latest_verdict(conn) or {}).get("verdict"),
     }
+    labeled = stats["labels"] + stats["rugs"]  # rugs exclus des labels mais comptés dans l'échantillon de décision
+    stats["rug_rate_pct"] = round(100.0 * stats["rugs"] / labeled, 1) if labeled else 0.0
+    return stats
 
 
 def format_progression(stats: dict, decision_threshold_usd: float = 12000.0) -> str:
@@ -42,6 +47,7 @@ def format_progression(stats: dict, decision_threshold_usd: float = 12000.0) -> 
         f"💱 Trades on-chain lus : {stats['trades']}\n"
         f"📸 Instantanés : {stats['snapshots']} · trous notés : {stats['gaps']}\n"
         f"🏷️ Étiquettes : {stats['labels']} (dont gems : {stats['gems']}) · signaux : {stats['signals']}\n"
+        f"🚫 Filtrés par nous : out {stats['out']} · rugs {stats['rugs']} → taux de rug {stats['rug_rate_pct']} % (objectif ≤ 10 %)\n"
         f"🔔 Alertes de seuil actives : {stats['watch_alerts_active']}\n"
         f"🚫 Pools non « pump » ignorés : {stats['pools_ignores']}\n"
         f"⚖️ Dernier verdict : {verdict}"
