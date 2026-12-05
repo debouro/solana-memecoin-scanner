@@ -48,7 +48,10 @@ class RpcClient:
         ordered = self._ordered_urls(prefer)
         for attempt in range(self.max_retries + 1):
             self._pace()
-            url = ordered[attempt % len(ordered)]  # essaie le préféré d'abord, puis les autres
+            if prefer:
+                url = ordered[attempt % len(ordered)]  # préféré d'abord, puis les autres en secours
+            else:
+                url = self._next_url()  # round-robin persistant entre appels
             try:
                 r = self.session.post(
                     url,
