@@ -42,7 +42,9 @@ CREATE TABLE IF NOT EXISTS snapshots (
     holders INTEGER,
     top10_weight REAL,
     creator_share REAL,
-    curve_progress REAL
+    curve_progress REAL,
+    fees_paid_sol REAL,
+    dust_wallet_pct REAL
 );
 CREATE TABLE IF NOT EXISTS gaps (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -132,6 +134,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(watch_alerts)").fetchall()}
     if "direction" not in cols:
         conn.execute("ALTER TABLE watch_alerts ADD COLUMN direction TEXT NOT NULL DEFAULT 'up'")
+    snap_cols = {r[1] for r in conn.execute("PRAGMA table_info(snapshots)").fetchall()}
+    for col, decl in (("fees_paid_sol", "REAL"), ("dust_wallet_pct", "REAL")):
+        if col not in snap_cols:
+            conn.execute(f"ALTER TABLE snapshots ADD COLUMN {col} {decl}")
 
 
 def set_meta(conn: sqlite3.Connection, key: str, value) -> None:
@@ -178,11 +184,11 @@ def insert_trade(conn, *, signature, mint, ts, side, sol_amount, token_amount, t
     return cur.rowcount > 0
 
 
-def insert_snapshot(conn, *, mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress=None) -> None:
+def insert_snapshot(conn, *, mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress=None, fees_paid_sol=None, dust_wallet_pct=None) -> None:
     conn.execute(
-        "INSERT INTO snapshots(mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress),
+        "INSERT INTO snapshots(mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress, fees_paid_sol, dust_wallet_pct) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress, fees_paid_sol, dust_wallet_pct),
     )
     conn.commit()
 

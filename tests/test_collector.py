@@ -282,6 +282,15 @@ class FakeRpcPoll:
         self.sig_pages = {}          # {mint: {"__recent__"|until: [sigs]}}
         self.tx_calls = []
 
+    def bonding_curve_address(self, mint):
+        return "curve-" + mint
+
+    def get_account_lamports(self, addr):
+        return getattr(self, "lamports", None)
+
+    def get_wallet_balances(self, pubkeys):
+        return getattr(self, "wallet_balances", {w: 50_000_000 for w in pubkeys})
+
     def get_bonding_curves(self, mints):
         self.calls.append(list(mints))
         if self.fail_big and len(mints) > 10:

@@ -58,6 +58,22 @@ class SolanaRpcSource:
                 raise
         raise RpcError("getTransaction: aucune version supportée")
 
+    def get_account_lamports(self, addr: str):
+        """Lamports du compte (solde SOL) — sert à lire les fees payés sur la bonding curve."""
+        result = self._post("getAccountInfo", [addr, {"encoding": "base64"}])
+        value = result.get("value")
+        return value.get("lamports") if value else None
+
+    def get_wallet_balances(self, pubkeys: list, chunk: int = 100) -> dict:
+        """{pubkey: lamports} via getMultipleAccounts (batch) — pour le % de wallets 'dust'."""
+        out = {}
+        for i in range(0, len(pubkeys), chunk):
+            part = pubkeys[i : i + chunk]
+            result = self._post("getMultipleAccounts", [part, {"encoding": "base64"}])
+            for pk, acc in zip(part, result.get("value", [])):
+                out[pk] = acc.get("lamports") if acc else 0
+        return out
+
     def get_bonding_curves(self, mints: list, chunk: int = 100) -> dict:
         """Batch : {mint: bytes | None} via getMultipleAccounts (100 comptes max par appel)."""
         out = {}

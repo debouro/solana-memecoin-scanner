@@ -75,3 +75,43 @@ class TestRugModule(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestEnrichAtDecision(unittest.TestCase):
+    def test_snapshot_decision_enrichi_fees_et_dust(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        mint = "ENR1"
+        db.insert_coin(conn, mint, "E", "E", "creatorZ", 1000.0, curve_type="standard")
+        for i in range(5):  # 5 wallets avec solde dust (0.05 SOL)
+            db.insert_trade(conn, signature=f"b{i}", mint=mint, ts=1001.0, side="buy",
+                            sol_amount=0.05, token_amount=10.0, trader=f"w{i}", is_creator=0)
+        col.dexscreener = FakeDex({mint: 13000.0})
+        col.rpc = FakeRpcPoll(curves={})
+        col.rpc.lamports = 30_000_000_000 + 8_000_000_000  # réserve virtuelle (30 SOL) + 8 SOL de fees
+        col.rpc.wallet_balances = {f"w{i}": 50_000_000 for i in range(5)}  # 0.05 SOL -> dust
+        raw = make_account(3_300_000_000_000, 30_000_000_000, 0, 0, bonding.STANDARD_SUPPLY_RAW)
+        col.process_coin(mint, 2000.0, raw, dex_fallback=True)
+        row = conn.execute(
+            "SELECT fees_paid_sol, dust_wallet_pct FROM snapshots WHERE mint=? AND trigger='mcap_12000'",
+            (mint,),
+        ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertAlmostEqual(row[0], 8.0, places=3)
+        self.assertAlmostEqual(row[1], 1.0, places=3)
+
+    def test_fees_faibles_flag_rug(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        mint = "RUGF"
+        db.insert_coin(conn, mint, "RF", "RF", "creatorF", 1000.0, curve_type="standard")
+        for i in range(20):
+            db.insert_trade(conn, signature=f"f{i}", mint=mint, ts=1001.0, side="buy",
+                            sol_amount=0.1, token_amount=10.0, trader=f"v{i}", is_creator=0)
+        col.dexscreener = FakeDex({mint: 13000.0})
+        col.rpc = FakeRpcPoll(curves={})
+        col.rpc.lamports = 30_000_000_000 + 1_000_000_000  # 1 SOL de fees < 4 SOL
+        raw = make_account(3_300_000_000_000, 30_000_000_000, 0, 0, bonding.STANDARD_SUPPLY_RAW)
+        col.process_coin(mint, 2000.0, raw, dex_fallback=True)
+        status = conn.execute("SELECT status FROM coins WHERE mint=?", (mint,)).fetchone()[0]
+        self.assertEqual(status, "rug")
+        ev = [e for e in journal.events if e.get("type") == "rug_flagged"]
+        self.assertTrue(any("fees" in r for r in ev[0]["reasons"]))

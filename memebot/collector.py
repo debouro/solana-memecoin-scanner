@@ -351,6 +351,10 @@ class Collector:
         triggers = self._tracker(mint).update(ts, mcap_usd)
         creator_row = self.conn.execute("SELECT creator FROM coins WHERE mint=?", (mint,)).fetchone()
         creator = creator_row[0] if creator_row else None
+        decision_label = f"mcap_{int(self.s.mcap_thresholds_usd[0])}"
+        is_decision = any(t.label == decision_label for t in triggers)
+        enrich = self._enrich_at_decision(mint, ts, bc) if is_decision else (None, None)
+        fees_paid_sol, dust_wallet_pct = enrich
         for trigger in triggers:
             trows = self.conn.execute(
                 "SELECT trader, side, token_amount FROM trades WHERE mint=? AND ts<=?",
@@ -360,6 +364,7 @@ class Collector:
                 [{"trader": r[0], "side": r[1], "token_amount": r[2]} for r in trows],
                 creator=creator,
             )
+            is_dec = trigger.label == decision_label
             db.insert_snapshot(
                 self.conn,
                 mint=mint,
@@ -371,12 +376,14 @@ class Collector:
                 top10_weight=hstats["top10_weight"],
                 creator_share=hstats["creator_share"],
                 curve_progress=curve_progress,
+                fees_paid_sol=fees_paid_sol if is_dec else None,
+                dust_wallet_pct=dust_wallet_pct if is_dec else None,
             )
             self.journal.append({"type": "snapshot", "mint": mint, "trigger": trigger.label,
                                  "mcap_usd": mcap_usd, "price_usd": price_usd, "ts": trigger.at_ts})
-        decision_label = f"mcap_{int(self.s.mcap_thresholds_usd[0])}"
-        if any(t.label == decision_label for t in triggers):
-            self._rug_check_at_decision(mint, ts, triggers)
+        if is_decision:
+            self._rug_check_at_decision(mint, ts, triggers, fees_paid_sol=fees_paid_sol,
+                                         dust_wallet_pct=dust_wallet_pct)
             self._maybe_alert(mint, ts, mcap_usd, triggers)
         if mcap_usd is not None:
             for alert_id in watch.fire_due(self.conn, mint, mcap_usd, ts, self._watch_sender()):
@@ -405,7 +412,36 @@ class Collector:
             self.journal.append({"type": "velocity_filter_out", "mint": mint,
                                  "age_s": int(ts - created_at), "mcap_usd": mcap_usd, "ts": ts})
 
-    def _rug_check_at_decision(self, mint: str, ts: float, triggers) -> None:
+    def _enrich_at_decision(self, mint: str, ts: float, bc) -> tuple:
+        """Enrichissement AU franchissement du seuil de décision (1 seul coin, ~1-3 appels RPC) :
+        - fees_paid_sol : solde du compte bonding curve - réserve virtuelle SOL
+        - dust_wallet_pct : % des ~200 plus gros holders (depuis les trades) dont le wallet
+          a un solde SOL dans [0.005, 0.1] (wallets 'dust' = bots de rug)
+        Retourne (fees_paid_sol, dust_wallet_pct), (None, None) en cas d'erreur RPC."""
+        fees = None
+        try:
+            lamports = self.rpc.get_account_lamports(self.rpc.bonding_curve_address(mint))
+            fees = bonding.fees_paid_sol(lamports, bc)
+        except Exception as exc:
+            self.journal.append({"type": "enrich_error", "mint": mint, "field": "fees", "error": str(exc), "ts": ts})
+        dust = None
+        try:
+            rows = self.conn.execute(
+                "SELECT trader, SUM(token_amount) s FROM trades WHERE mint=? AND ts<=? AND side='buy' "
+                "GROUP BY trader ORDER BY s DESC LIMIT 200",
+                (mint, ts),
+            ).fetchall()
+            wallets = [r[0] for r in rows if r[0]]
+            if wallets:
+                balances = self.rpc.get_wallet_balances(wallets)
+                vals = [balances.get(w, 0) for w in wallets]
+                dust = sum(1 for v in vals if 5_000_000 <= v <= 100_000_000) / len(vals)
+        except Exception as exc:
+            self.journal.append({"type": "enrich_error", "mint": mint, "field": "dust", "error": str(exc), "ts": ts})
+        return fees, dust
+
+    def _rug_check_at_decision(self, mint: str, ts: float, triggers,
+                               fees_paid_sol=None, dust_wallet_pct=None) -> None:
         """Au franchissement du seuil de décision (12k$) : rug-check avec les signaux
         connus à t_décision (holder stats depuis les trades + bundles). Si rug ->
         status='rug' (exclu des labels, plus sondé). Les champs enrichis (fees, dust)
@@ -434,6 +470,8 @@ class Collector:
         is_rug, reasons = rug_mod.is_rug(
             creator_share=hstats.get("creator_share"),
             top10_weight=hstats.get("top10_weight"),
+            fees_paid_sol=fees_paid_sol,
+            dust_wallet_pct=dust_wallet_pct,
             bundle_buys=bundle_buys,
             s=self.s,
         )
