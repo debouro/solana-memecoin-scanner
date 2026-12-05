@@ -8,3 +8,6 @@ __pycache__/
 journal/
 STOP
 *.lock
+
+# environnement local
+.venv/
