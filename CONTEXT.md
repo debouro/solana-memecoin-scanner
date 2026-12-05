@@ -35,3 +35,19 @@
 - **2026-12-02 (soir)** : diagnostic collecte. Rythme normal retrouvé (~500–800 coins/h, ex 412/30 min) après le trou. `.env` VPS corrigé : `SOLANA_RPC_URLS=https://api.mainnet-beta.solana.com` (publicnode renvoie 403 sur les gros appels depuis une IP datacenter) et `PUMPFUN_API_URLS=https://pump.fun/api` (frontend-api = 530, frontend-api-v3 = 404). `rpc_batch_error` passé de ~200/h à ~34/h. Erreurs restantes acceptables : 429 sur getTransaction (backfill trades, le WS couvre le live). Ne PAS remettre publicnode ni les anciens miroirs pump.fun. Commande d'audit de complétude (lecture seule, sans risque pour le collecteur) : `python3 -m memebot.cli audit --window-hours 24` après `git pull`. **02/12 ~17h40 UTC : `pump.fun/api` challenge Cloudflare (HTML) pour l'IP du VPS** (intermittent : 200 parfois, challenge parfois) → backfill HTTP dégradé par moments, WS PumpPortal non touché (source principale saine), DexScreener boosts reste le 2e filet. Relancer l'audit quand l'API répond. Alertes : WS muet > `WS_ALERT_DOWN_S` (180 s ; trades `WS_ALERT_DOWN_TRADES_S` 600 s), API pump.fun down > `API_ALERT_DOWN_S` (180 s) — chacune avec ⚠️ puis ✅ au rétablissement.
 - **2026-12-02 (soir)** : plan validé avec le propriétaire — analyse de validation le lendemain matin SUR UNE COPIE de la base (jamais sur la live) : `sqlite3 memebot.db ".backup /tmp/diag.db"` puis `DATABASE_PATH=/tmp/diag.db .venv/bin/python -m memebot.cli validate` puis `... analyze`. Objectif : vérifier la qualité des données (labels/signaux crédibles, coins du trou du 02/12 exclus), verdict attendu « insuffisant » (normal à ce stade). Ne JAMAIS lancer analyze sur la base live pendant la collecte.
 - **2026-12-03 (matin)** : analyse de validation sur copie (`/tmp/diag.db`) : validate OK (0 orphelin), analyze → 633 labels (128 gem / 505 dead), 665 signaux, verdict « non confirmé » (attendu à ce stade). Exclusion des trous vérifiée : 0 label chevauchant le trou du 02/12. Données validées, collecte continue jusqu'à J+14.
+
+## PLAN COLLECTE 2 (validé avec le propriétaire le 05/12)
+Contexte : collecte 1 arrêtée et archivée (run1.db) — trop de rugs non filtrables faute de données holders/trades. Nouvelle collecte avec données enrichies.
+
+**RPC (free tiers combinés, lecture seule)** :
+- `SOLANA_RPC_URLS=https://api.mainnet-beta.solana.com, https://mainnet.helius-rpc.com/?api-key=<HELIUS_KEY>, https://solana-mainnet.g.alchemy.com/v2/<ALCHEMY_KEY>`
+- Routage : polling mcap on-chain (batch `getMultipleAccounts`, ~200 coins/5s ≈ 35k appels/jour) → **Alchemy** (30M CU/mois, 15 req/s — OK). Backfill trades → **Helius** (1M crédits/mois, getSignaturesForAddress=10 crédits). Public = secours.
+- Comptes : Helius free créé (clé « Pixiespring"), Alchemy free à créer (dashboard.alchemy.com/signup, app Solana mainnet). Tatum écarté (100k crédits lifetime).
+
+**Latence de détection (fix prioritaire)** : mcap pré-migration calculé **on-chain** depuis la bonding curve (réserves virtuelles × supply) via getMultipleAccounts, pas via DexScreener → snapshots au vrai timestamp de franchissement.
+
+**Backfill trades ciblé** : uniquement les coins pump.fun avec mcap ≥ 6000$ dans les **30 min** suivant la création (filtre 10 min rejeté : mesures échantillonnées surestiment le délai — contre-exemple vérifié EyRE...pump gem à +7min mesuré mais <1min réel ; à 30 min on ne perd que 1,9% des coins 12k). ~15 coins/cycle.
+
+**Snapshots enrichis au seuil 12k$** (au moment T, pas de fuite) : holders, creator_share, top10_weight (getTokenLargestAccounts), fees_paid_sol (solde compte bonding curve), dust_wallet_pct (scan top ~200 holders, getMultipleAccounts).
+
+**Flag rug dans analyze** (exclusion échantillon verdict) : creator_share>25% OU top10>55% OU fees_paid<4 SOL OU fresh_holdings>seuil calibré OU dust_wallet_pct>seuil calibré OU bundle OU pnl<-90%. Objectif : ≤10% de rugs parmi les labels (collecte 1: ~10% de pnl<-90%).
