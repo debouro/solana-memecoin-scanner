@@ -142,5 +142,36 @@ class TestBonding(unittest.TestCase):
         self.assertAlmostEqual(p, expected, places=12)
 
 
+class TestFeesPaidSol(unittest.TestCase):
+    def _bc(self, rsr):
+        vtr = 1_073_000_000_000_000
+        vsr = 30_000_000_000
+        return bonding.parse_bonding_curve(
+            make_account(vtr, vsr, 1_000_000_000_000_000, rsr, bonding.STANDARD_SUPPLY_RAW)
+        )
+
+    def test_fees_egale_solde_moins_rent_moins_real(self):
+        # doc pump (sept. 2025) : les fees restent SUR le compte de la curve
+        # solde = rent + real_sol_reserves + fees  ->  fees = solde - rent - real
+        rsr = 54_000_000_000  # 54 SOL de réserves réelles
+        bc = self._bc(rsr)
+        lamports = bonding.RENT_EXEMPT_CURVE_LAMPORTS + rsr + 2_300_000_000  # + 2.3 SOL de fees
+        self.assertAlmostEqual(bonding.fees_paid_sol(lamports, bc), 2.3, places=9)
+
+    def test_fees_zero_quand_solde_egal_real_plus_rent(self):
+        rsr = 10_000_000_000
+        bc = self._bc(rsr)
+        lamports = bonding.RENT_EXEMPT_CURVE_LAMPORTS + rsr
+        self.assertEqual(bonding.fees_paid_sol(lamports, bc), 0.0)
+
+    def test_fees_none_si_lamports_none(self):
+        self.assertIsNone(bonding.fees_paid_sol(None, self._bc(0)))
+
+    def test_sans_bc_borne_haute_solde_moins_rent(self):
+        # compat : sans bc, on retourne solde - rent (borne haute, trompeuse mais jamais None)
+        lamports = bonding.RENT_EXEMPT_CURVE_LAMPORTS + 5_000_000_000
+        self.assertAlmostEqual(bonding.fees_paid_sol(lamports), 5.0, places=9)
+
+
 if __name__ == "__main__":
     unittest.main()

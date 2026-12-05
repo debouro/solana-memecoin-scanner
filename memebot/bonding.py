@@ -89,14 +89,19 @@ RENT_EXEMPT_CURVE_LAMPORTS = 2_039_280  # minimum de rent du compte bonding curv
 
 
 def fees_paid_sol(account_lamports: int, bc: BondingCurve = None):
-    """Fees/liquidité déposés sur la bonding curve (en SOL) = solde du compte - rent.
+    """Fees réellement payées sur la bonding curve (en SOL) = solde compte - rent - real_sol_reserves.
 
-    Attention : les réserves virtuelles (bc.virtual_sol_reserves) ne sont PAS dans le compte
-    (elles sont virtuelles) — le solde réel = rent-exempt + SOL réellement déposés par les
-    acheteurs. C'est ce SOL réel qui constitue les 'fees paid' vus sur pump.fun."""
+    Depuis la MAJ du programme pump (sept. 2025), les fees (protocole + créateur) sont
+    CONSERVÉES sur le compte de la bonding curve et ne partent vers le fee_recipient que via
+    les instructions de sweep (notamment à la migration). Donc :
+        solde compte = rent + real_sol_reserves + fees_accumulées
+    (vérifié on-chain : solde - rent > real_sol_reserves, l'écart = les fees payées).
+    Les réserves virtuelles ne sont PAS dans le compte. Passer toujours bc pour avoir les
+    vraies fees ; sans bc on retourne le solde-rent (borne haute, trompeuse)."""
     if account_lamports is None:
         return None
-    return max(0.0, (account_lamports - RENT_EXEMPT_CURVE_LAMPORTS) / LAMPORTS_PER_SOL)
+    real = bc.real_sol_reserves if bc is not None else 0
+    return max(0.0, (account_lamports - RENT_EXEMPT_CURVE_LAMPORTS - real) / LAMPORTS_PER_SOL)
 
 
 def price_lamports_per_raw_token(bc: BondingCurve):
