@@ -190,3 +190,39 @@ class TestBackfillEligibilityPersistante(unittest.TestCase):
         col._poll_trades(now)
         self.assertIn("HOT", col.rpc.sig_mints)
         self.assertNotIn("COLD", col.rpc.sig_mints)
+
+
+class TestAlertRoutingTopic(unittest.TestCase):
+    def test_alert_part_dans_le_sujet_quand_configure(self):
+        import types
+        from unittest import mock
+        from memebot import alerter
+        col, conn, journal = make_collector(FakeDex({}))
+        col.s = types.SimpleNamespace(**{**vars(col.s), "tg_group_id": -1005945856120,
+                                         "tg_alerts_topic_id": 2, "telegram_bot_token": "T",
+                                         "request_timeout_s": 5.0, "allow_unvalidated_alerts": True})
+        db.set_meta(conn, "owner_chat_id", 42)
+        sent = []
+        with mock.patch("memebot.notify.requests.post") as p:
+            p.return_value.status_code = 200
+            p.return_value.json.return_value = {"ok": True}
+            sender = col._alert_sender()
+            sender("MINT", "<b>fiche</b>", [[("Chart", "https://dexscreener.com/solana/MINT")]])
+            payload = p.call_args.kwargs["json"]
+            sent.append(payload)
+        self.assertEqual(sent[0]["chat_id"], -1005945856120)
+        self.assertEqual(sent[0]["message_thread_id"], 2)
+
+    def test_sans_config_reste_en_prive(self):
+        import types
+        from unittest import mock
+        col, conn, journal = make_collector(FakeDex({}))
+        col.s = types.SimpleNamespace(**{**vars(col.s), "tg_group_id": 0, "tg_alerts_topic_id": 0,
+                                         "telegram_bot_token": "T", "request_timeout_s": 5.0})
+        db.set_meta(conn, "owner_chat_id", 42)
+        with mock.patch("memebot.notify.requests.post") as p:
+            p.return_value.status_code = 200
+            p.return_value.json.return_value = {"ok": True}
+            col._alert_sender()("M", "x", None)
+            self.assertEqual(p.call_args.kwargs["json"]["chat_id"], 42)
+            self.assertNotIn("message_thread_id", p.call_args.kwargs["json"])

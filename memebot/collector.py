@@ -551,10 +551,18 @@ class Collector:
     def _alert_sender(self):
         def send(mint, text_html, buttons):
             token = self.s.telegram_bot_token
-            owner = db.get_meta(self.conn, "owner_chat_id")
-            if not token or not owner:
+            if not token:
                 return
             from .notify import send_telegram_message
+            # Si un supergroup + sujet d'alertes est configuré : poster là (et plus en privé)
+            if getattr(self.s, "tg_group_id", 0) and getattr(self.s, "tg_alerts_topic_id", 0):
+                send_telegram_message(token, int(self.s.tg_group_id), text_html, buttons,
+                                      timeout=self.s.request_timeout_s,
+                                      thread_id=int(self.s.tg_alerts_topic_id))
+                return
+            owner = db.get_meta(self.conn, "owner_chat_id")
+            if not owner:
+                return
             send_telegram_message(token, int(owner), text_html, buttons, timeout=self.s.request_timeout_s)
         return send
 

@@ -64,6 +64,9 @@ class Settings:
     """Configuration lue dans les variables d'environnement (fichier .env)."""
 
     telegram_bot_token: str = _env_str("TELEGRAM_BOT_TOKEN")
+    # Supergroup Moonpool : alertes postées dans le sujet dédié (0 = désactivé -> privé owner)
+    tg_group_id: int = _env_int("TG_GROUP_ID", 0)
+    tg_alerts_topic_id: int = _env_int("TG_ALERTS_TOPIC_ID", 0)
     database_path: str = _env_str("DATABASE_PATH", "memebot.db")
     journal_dir: str = _env_str("JOURNAL_DIR", "journal")
     stop_file: str = _env_str("STOP_FILE", "STOP")
