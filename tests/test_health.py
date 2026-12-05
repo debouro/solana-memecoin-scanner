@@ -76,12 +76,17 @@ class TestHealth(unittest.TestCase):
                                              "https://mainnet.helius-rpc.com/?api-key=X",
                                              "https://solana-mainnet.g.alchemy.com/v2/Y"),
                             request_timeout_s=3.0)
+        import sqlite3
+        from memebot import db as _db
+        conn = _db.connect(":memory:")
+        _db.insert_trade(conn, signature="t1", mint="m", ts=self.now - 10, side="buy",
+                         sol_amount=1.0, token_amount=2.0, trader="w")
         with mock.patch("memebot.health.requests.get") as g, \
              mock.patch("memebot.health.requests.post") as p:
             g.return_value.status_code = 200
             p.return_value.status_code = 200
             p.return_value.json.return_value = {"result": "ok"}
-            txt = health.build_health_section(s, now=self.now)
+            txt = health.build_health_section(s, now=self.now, conn=conn)
         self.assertIn("PumpPortal WS tokens", txt)
         self.assertIn("PumpPortal 1", txt)  # 1 coin/1h via WS
         self.assertIn("API pump.fun", txt)
@@ -89,6 +94,7 @@ class TestHealth(unittest.TestCase):
         self.assertIn("RPC Helius", txt)
         self.assertIn("RPC Alchemy", txt)
         self.assertIn("api.mainnet-beta.solana.com", txt)
+        self.assertIn("trades/1h", txt)
         # le flux trades n'a aucune stat dans le journal -> affiché muet, pas "actif"
         self.assertIn("WS trades : 🔴 muet (dernier evt aucun evt sur 1 h)", txt)
 

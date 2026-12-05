@@ -113,7 +113,7 @@ def _rpc_label(url: str) -> str:
     return host
 
 
-def build_health_section(settings, now: float = None) -> str:
+def build_health_section(settings, now: float = None, conn=None) -> str:
     now = time.time() if now is None else now
     counts = source_counts(settings.journal_dir, now)
     fresh, ws_errors = ws_freshness(settings.journal_dir, now)
@@ -146,4 +146,7 @@ def build_health_section(settings, now: float = None) -> str:
         lines.append(f"- RPC {_rpc_label(url)} : {'🟢' if ok else '🔴'} {detail}")
 
     lines.append(f"· coins/1h : PumpPortal {counts['pumpportal_ws']} · API pump.fun {counts['http_backfill']} · DexScreener {counts['dexscreener_boosts']}")
+    if conn is not None:
+        t1h = conn.execute("SELECT COUNT(*) FROM trades WHERE ts > ?", (now - 3600,)).fetchone()[0]
+        lines.append(f"· trades/1h (WS + backfill RPC Helius) : {t1h}")
     return "\n".join(lines)
