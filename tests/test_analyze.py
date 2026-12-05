@@ -92,6 +92,20 @@ class TestAnalyzePipeline(unittest.TestCase):
         db.add_gap(self.conn, mint="MintH", start_ts=850.0, end_ts=880.0, kind="poll_gap")  # avant la création
         self.assertEqual(analyze.run_labels(self.conn, self.settings), 1)
 
+    def test_filtered_coins_dead_rug_get_no_label(self):
+        # un coin filtré par le collecteur (vélocité -> 'dead', rug-check -> 'rug') ne doit
+        # JAMAIS recevoir d'étiquette ni de signaux, même s'il a un snapshot de seuil
+        for mint, status in (("MintD", "dead"), ("MintR", "rug")):
+            db.insert_coin(self.conn, mint, "X", "X", "C", 900.0, curve_type="standard")
+            db.set_status(self.conn, mint, status)
+            db.insert_snapshot(self.conn, mint=mint, ts=1000.0, trigger="mcap_12000",
+                               mcap_usd=12000.0, price_usd=1.0, holders=None,
+                               top10_weight=None, creator_share=None)
+            db.insert_post_migration_price(self.conn, mint=mint, ts=1100.0, offset_label="+60s",
+                                            price_usd=2.5, liquidity_usd=None, volume_usd=None)
+        self.assertEqual(analyze.run_labels(self.conn, self.settings), 0)
+        self.assertEqual(analyze.run_signals(self.conn, self.settings), 0)
+
     def test_unclassified_coins_excluded_too(self):
         # curve_type NULL (courbe jamais lue) : exclus de l'analyse, seul 'standard' prouvé passe
         db.insert_coin(self.conn, "MintU", "Unk", "UNK", "C", 900.0)
