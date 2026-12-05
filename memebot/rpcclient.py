@@ -29,9 +29,10 @@ class RpcClient:
 
     def _next_url(self, prefer=None):
         with self._lock:
-            self._idx += 1
             ordered = self._ordered_urls(prefer)
-            return ordered[self._idx % len(ordered)]
+            url = ordered[self._idx % len(ordered)]
+            self._idx += 1
+            return url
 
     def _pace(self):
         with self._lock:
