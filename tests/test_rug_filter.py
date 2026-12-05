@@ -71,6 +71,13 @@ class TestRugModule(unittest.TestCase):
         self.assertFalse(r)
         r, _ = rug.is_rug(bundle_buys=2, s=None)
         self.assertTrue(r)
+        # autorités mint/freeze : "" = révoquée (ok), pubkey = active (rug), None = inconnu (ignoré)
+        r, _ = rug.is_rug(mint_auth="", freeze_auth="", s=None)
+        self.assertFalse(r)
+        r, why = rug.is_rug(mint_auth="11111111111111111111111111111111", s=None)
+        self.assertTrue(r) and self.assertTrue(any("mint_auth" in w for w in why))
+        r, why = rug.is_rug(freeze_auth="SomeFreezeAuthPubkey111111111111111111111", s=None)
+        self.assertTrue(r) and self.assertTrue(any("freeze_auth" in w for w in why))
 
 
 if __name__ == "__main__":

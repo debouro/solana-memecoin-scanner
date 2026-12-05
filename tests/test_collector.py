@@ -288,6 +288,10 @@ class FakeRpcPoll:
     def get_account_lamports(self, addr):
         return getattr(self, "lamports", None)
 
+    def get_mint_authorities(self, mint):
+        # défaut : autorités révoquées ("", "") comme sur pump.fun standard
+        return getattr(self, "mint_auths", ("", ""))
+
     def get_wallet_balances(self, pubkeys):
         return getattr(self, "wallet_balances", {w: 50_000_000 for w in pubkeys})
 

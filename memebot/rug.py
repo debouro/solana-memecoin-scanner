@@ -6,6 +6,8 @@ Seuils lus via getattr(settings, ...) avec défauts, ajustables dans le .env :
 - rug_fees_min_sol (2.0)         : fees payés au franchissement de 12k$ (solde compte - rent - real_sol_reserves)
 - rug_dust_wallet_max (0.5)      : % de holders avec un solde wallet 0.005-0.1 SOL
 - rug_fresh_holdings_max (0.9)   : % de holders "fresh" (créés < 1 h)
+- mint_auth / freeze_auth actifs : autorité non révoquée ("" = révoquée = ok, None = inconnu) -> rug
+                                   (pump.fun révoque les deux à la création)
 - bundle                       : au moins un achat bundle -> rug
 - pnl < -90 % (rétrospectif)     : chute brutale
 """
@@ -13,7 +15,7 @@ Seuils lus via getattr(settings, ...) avec défauts, ajustables dans le .env :
 
 def is_rug(*, creator_share=None, top10_weight=None, fees_paid_sol=None,
            dust_wallet_pct=None, fresh_holdings_pct=None, bundle_buys=0,
-           pnl_pct=None, s=None) -> tuple:
+           pnl_pct=None, s=None, mint_auth=None, freeze_auth=None) -> tuple:
     """Retourne (rug: bool, raisons: [str])."""
     g = lambda name, default: getattr(s, name, default) if s is not None else default
     reasons = []
@@ -27,6 +29,10 @@ def is_rug(*, creator_share=None, top10_weight=None, fees_paid_sol=None,
         reasons.append(f"dust_wallets={dust_wallet_pct:.2f}")
     if fresh_holdings_pct is not None and fresh_holdings_pct >= g("rug_fresh_holdings_max", 0.9):
         reasons.append(f"fresh={fresh_holdings_pct:.2f}")
+    if mint_auth:  # pubkey non vide -> autorité mint encore active
+        reasons.append("mint_auth_active")
+    if freeze_auth:  # idem pour freeze
+        reasons.append("freeze_auth_active")
     if bundle_buys and bundle_buys > 0:
         reasons.append(f"bundle x{bundle_buys}")
     if pnl_pct is not None and pnl_pct < -0.9:

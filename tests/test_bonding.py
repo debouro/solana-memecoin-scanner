@@ -173,5 +173,27 @@ class TestFeesPaidSol(unittest.TestCase):
         self.assertAlmostEqual(bonding.fees_paid_sol(lamports), 5.0, places=9)
 
 
+class TestParseMintAuthorities(unittest.TestCase):
+    def _mint_account(self, mint_tag, mint_pk, freeze_tag, freeze_pk):
+        # layout SPL Mint : [0:4] tag, [4:36] pk, [36:44] supply, [44] decimals, [45] init, [46:50] tag, [50:82] pk
+        return struct.pack("<I32sQBBI32s", mint_tag, mint_pk, 10**15, 6, 1, freeze_tag, freeze_pk)
+
+    def test_authorities_presentes(self):
+        from memebot.txparse import b58encode
+        ma, fa = bytes(range(1, 33)), bytes(range(33, 65))
+        data = self._mint_account(1, ma, 1, fa)
+        got_ma, got_fa = bonding.parse_mint_authorities(data)
+        self.assertEqual(got_ma, b58encode(ma))
+        self.assertEqual(got_fa, b58encode(fa))
+
+    def test_authorities_revoquees(self):
+        data = self._mint_account(0, b"\x00" * 32, 0, b"\x00" * 32)
+        self.assertEqual(bonding.parse_mint_authorities(data), (None, None))
+
+    def test_buffer_trop_court(self):
+        with self.assertRaises(ValueError):
+            bonding.parse_mint_authorities(b"\x00" * 10)
+
+
 if __name__ == "__main__":
     unittest.main()

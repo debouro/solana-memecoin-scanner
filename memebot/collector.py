@@ -353,8 +353,8 @@ class Collector:
         creator = creator_row[0] if creator_row else None
         decision_label = f"mcap_{int(self.s.mcap_thresholds_usd[0])}"
         is_decision = any(t.label == decision_label for t in triggers)
-        enrich = self._enrich_at_decision(mint, ts, bc) if is_decision else (None, None)
-        fees_paid_sol, dust_wallet_pct = enrich
+        enrich = self._enrich_at_decision(mint, ts, bc) if is_decision else (None, None, None, None)
+        fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth = enrich
         for trigger in triggers:
             trows = self.conn.execute(
                 "SELECT trader, side, token_amount FROM trades WHERE mint=? AND ts<=?",
@@ -378,12 +378,15 @@ class Collector:
                 curve_progress=curve_progress,
                 fees_paid_sol=fees_paid_sol if is_dec else None,
                 dust_wallet_pct=dust_wallet_pct if is_dec else None,
+                mint_auth=mint_auth if is_dec else None,
+                freeze_auth=freeze_auth if is_dec else None,
             )
             self.journal.append({"type": "snapshot", "mint": mint, "trigger": trigger.label,
                                  "mcap_usd": mcap_usd, "price_usd": price_usd, "ts": trigger.at_ts})
         if is_decision:
             self._rug_check_at_decision(mint, ts, triggers, fees_paid_sol=fees_paid_sol,
-                                         dust_wallet_pct=dust_wallet_pct)
+                                         dust_wallet_pct=dust_wallet_pct,
+                                         mint_auth=mint_auth, freeze_auth=freeze_auth)
             self._maybe_alert(mint, ts, mcap_usd, triggers)
         if mcap_usd is not None:
             for alert_id in watch.fire_due(self.conn, mint, mcap_usd, ts, self._watch_sender()):
@@ -413,17 +416,25 @@ class Collector:
                                  "age_s": int(ts - created_at), "mcap_usd": mcap_usd, "ts": ts})
 
     def _enrich_at_decision(self, mint: str, ts: float, bc) -> tuple:
-        """Enrichissement AU franchissement du seuil de décision (1 seul coin, ~1-3 appels RPC) :
-        - fees_paid_sol : solde du compte bonding curve - réserve virtuelle SOL
+        """Enrichissement AU franchissement du seuil de décision (1 seul coin, ~2-4 appels RPC) :
+        - fees_paid_sol : solde du compte bonding curve - rent - real_sol_reserves (vraies fees)
         - dust_wallet_pct : % des ~200 plus gros holders (depuis les trades) dont le wallet
           a un solde SOL dans [0.005, 0.1] (wallets 'dust' = bots de rug)
-        Retourne (fees_paid_sol, dust_wallet_pct), (None, None) en cas d'erreur RPC."""
+        - mint_auth / freeze_auth : autorités du SPL Mint ("" = révoquée, pubkey = active,
+          None = inconnu) — 1 getAccountInfo sur le mint
+        Retourne (fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth)."""
         fees = None
         try:
             lamports = self.rpc.get_account_lamports(self.rpc.bonding_curve_address(mint))
             fees = bonding.fees_paid_sol(lamports, bc)
         except Exception as exc:
             self.journal.append({"type": "enrich_error", "mint": mint, "field": "fees", "error": str(exc), "ts": ts})
+        mint_auth = freeze_auth = None
+        try:
+            ma, fa = self.rpc.get_mint_authorities(mint)
+            mint_auth, freeze_auth = (ma or ""), (fa or "")  # None (révoquée) -> ""
+        except Exception as exc:
+            self.journal.append({"type": "enrich_error", "mint": mint, "field": "mint_auth", "error": str(exc), "ts": ts})
         dust = None
         try:
             rows = self.conn.execute(
@@ -438,10 +449,11 @@ class Collector:
                 dust = sum(1 for v in vals if 5_000_000 <= v <= 100_000_000) / len(vals)
         except Exception as exc:
             self.journal.append({"type": "enrich_error", "mint": mint, "field": "dust", "error": str(exc), "ts": ts})
-        return fees, dust
+        return fees, dust, mint_auth, freeze_auth
 
     def _rug_check_at_decision(self, mint: str, ts: float, triggers,
-                               fees_paid_sol=None, dust_wallet_pct=None) -> None:
+                               fees_paid_sol=None, dust_wallet_pct=None,
+                               mint_auth=None, freeze_auth=None) -> None:
         """Au franchissement du seuil de décision (12k$) : rug-check avec les signaux
         connus à t_décision (holder stats depuis les trades + bundles). Si rug ->
         status='rug' (exclu des labels, plus sondé). Les champs enrichis (fees, dust)
@@ -472,6 +484,8 @@ class Collector:
             top10_weight=hstats.get("top10_weight"),
             fees_paid_sol=fees_paid_sol,
             dust_wallet_pct=dust_wallet_pct,
+            mint_auth=mint_auth,
+            freeze_auth=freeze_auth,
             bundle_buys=bundle_buys,
             s=self.s,
         )
@@ -571,7 +585,7 @@ class Collector:
             "SELECT name, symbol, created_at FROM coins WHERE mint=?", (mint,)
         ).fetchone()
         snaps = self.conn.execute(
-            "SELECT mcap_usd, holders, top10_weight, creator_share, ts, fees_paid_sol, dust_wallet_pct "
+            "SELECT mcap_usd, holders, top10_weight, creator_share, ts, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth "
             "FROM snapshots WHERE mint=? ORDER BY ts DESC LIMIT 2",
             (mint,),
         ).fetchall()
@@ -583,7 +597,7 @@ class Collector:
             dt_min = (snaps[0][4] - snaps[1][4]) / 60.0
             if dt_min > 0:
                 velocity_usd_min = (snaps[0][0] - snaps[1][0]) / dt_min
-        last = snaps[0] if snaps else (None, None, None, None, None, None, None)
+        last = snaps[0] if snaps else (None,) * 9
         threshold = self.s.mcap_thresholds_usd[0]
         info = {
             "name": row[0] if row else None,
@@ -606,6 +620,8 @@ class Collector:
             "bundles_count": bundles,
             "fees_paid_sol": last[5],
             "dust_wallet_pct": (last[6] * 100) if last[6] is not None else None,
+            "mint_auth_revoked": (last[7] == "") if last[7] is not None else None,
+            "freeze_auth_revoked": (last[8] == "") if last[8] is not None else None,
         }
         status = alerter.maybe_alert(self.conn, self.s, mint, info, self._alert_sender())
         self.journal.append({

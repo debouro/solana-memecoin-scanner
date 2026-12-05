@@ -88,6 +88,28 @@ def curve_diag(bc: BondingCurve) -> str:
 RENT_EXEMPT_CURVE_LAMPORTS = 2_039_280  # minimum de rent du compte bonding curve (~0,002 SOL)
 
 
+SPL_TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+
+
+def parse_mint_authorities(data: bytes):
+    """Parse un compte SPL Mint (82 octets) -> (mint_auth, freeze_auth) en base58.
+
+    None = autorité révoquée (COption tag=0). Lève ValueError si le buffer est trop court.
+    Layout : [0:4] tag mint_auth, [4:36] mint_auth, [36:44] supply, [44] decimals,
+             [45] is_initialized, [46:50] tag freeze_auth, [50:82] freeze_auth."""
+    if len(data) < 82:
+        raise ValueError("compte mint trop court")
+    from .txparse import b58encode
+
+    def coption(off):
+        tag = struct.unpack_from("<I", data, off)[0]
+        if tag == 0:
+            return None
+        return b58encode(data[off + 4 : off + 36])
+
+    return coption(0), coption(46)
+
+
 def fees_paid_sol(account_lamports: int, bc: BondingCurve = None):
     """Fees réellement payées sur la bonding curve (en SOL) = solde compte - rent - real_sol_reserves.
 

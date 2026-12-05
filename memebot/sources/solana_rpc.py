@@ -64,6 +64,21 @@ class SolanaRpcSource:
         value = result.get("value")
         return value.get("lamports") if value else None
 
+    def get_mint_authorities(self, mint: str):
+        """(mint_auth, freeze_auth) en base58 ; None = autorité révoquée.
+
+        1 seul getAccountInfo sur le compte du mint (coût ~1 crédit) — appelé uniquement
+        au franchissement du seuil de décision. Lève ValueError si le compte n'est pas
+        un SPL Mint (owner inattendu)."""
+        from ..bonding import SPL_TOKEN_PROGRAM_ID, parse_mint_authorities
+        result = self._post("getAccountInfo", [mint, {"encoding": "base64"}], prefer="alchemy")
+        value = result.get("value")
+        if not value:
+            raise ValueError(f"compte mint inexistant: {mint}")
+        if value.get("owner") != SPL_TOKEN_PROGRAM_ID:
+            raise ValueError(f"owner inattendu pour le mint {mint}: {value.get('owner')}")
+        return parse_mint_authorities(base64.b64decode(value["data"][0]))
+
     def get_wallet_balances(self, pubkeys: list, chunk: int = 100) -> dict:
         """{pubkey: lamports} via getMultipleAccounts (batch) — pour le % de wallets 'dust'."""
         out = {}

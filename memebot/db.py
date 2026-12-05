@@ -44,7 +44,9 @@ CREATE TABLE IF NOT EXISTS snapshots (
     creator_share REAL,
     curve_progress REAL,
     fees_paid_sol REAL,
-    dust_wallet_pct REAL
+    dust_wallet_pct REAL,
+    mint_auth TEXT,
+    freeze_auth TEXT
 );
 CREATE TABLE IF NOT EXISTS gaps (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -137,7 +139,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
     if "snapshots" in tables:
         snap_cols = {r[1] for r in conn.execute("PRAGMA table_info(snapshots)").fetchall()}
-        for col, decl in (("fees_paid_sol", "REAL"), ("dust_wallet_pct", "REAL")):
+        for col, decl in (("fees_paid_sol", "REAL"), ("dust_wallet_pct", "REAL"),
+                          ("mint_auth", "TEXT"), ("freeze_auth", "TEXT")):
             if col not in snap_cols:
                 conn.execute(f"ALTER TABLE snapshots ADD COLUMN {col} {decl}")
 
@@ -186,11 +189,12 @@ def insert_trade(conn, *, signature, mint, ts, side, sol_amount, token_amount, t
     return cur.rowcount > 0
 
 
-def insert_snapshot(conn, *, mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress=None, fees_paid_sol=None, dust_wallet_pct=None) -> None:
+def insert_snapshot(conn, *, mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress=None, fees_paid_sol=None, dust_wallet_pct=None, mint_auth=None, freeze_auth=None) -> None:
+    # Convention auth : pubkey (base58) si l'autorité est active, "" si révoquée, None si inconnu.
     conn.execute(
-        "INSERT INTO snapshots(mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress, fees_paid_sol, dust_wallet_pct) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress, fees_paid_sol, dust_wallet_pct),
+        "INSERT INTO snapshots(mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth),
     )
     conn.commit()
 

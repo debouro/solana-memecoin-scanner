@@ -118,6 +118,12 @@ def format_alert(mint: str, info: dict, *, status: str):
     if t0 is not None and created is not None:
         decision_time = time.strftime("%H:%M:%S", time.gmtime(created + t0))
 
+    def auth_mark(v):
+        # True = révoquée (✅), False = active (❌), None = inconnu (—)
+        return "—" if v is None else ("✅" if v else "❌")
+    mint_mark = auth_mark(info.get("mint_auth_revoked"))
+    freeze_mark = auth_mark(info.get("freeze_auth_revoked"))
+
     lines = [
         f"<b>{html.escape(str(title))}</b> · {when}",
         f"🚨 <b>Banger Alert</b> 🚨 · <b>{html.escape(badge)}</b>",
@@ -143,7 +149,7 @@ def format_alert(mint: str, info: dict, *, status: str):
         f"├ Top 10 {top10_mark} {top10_detail}",
         f"├ Fees {fees_mark} {fees_detail}",
         f"├ Dust wallets {dust_mark} {dust_detail}",
-        "└ Mint · Freeze · LP · Pool · Délégations : n/a avant migration",
+        f"└ Mint {mint_mark} · Freeze {freeze_mark} · LP · Pool · Délégations : n/a avant migration",
         "",
         f"Règle v{__version__} · profil A · décision à t0 + {t0} s" + (f" ({decision_time})" if decision_time else ""),
         "Aucun ordre passé par le bot (mode PAPER).",

@@ -129,6 +129,20 @@ class TestFormatAlert(unittest.TestCase):
         self.assertNotIn("Fees ✅ 0", text)
         self.assertNotIn("Dust wallets ✅ 0", text)
 
+    def test_auditor_mint_freeze_revoked(self):
+        info = {"name": "X", "mint_auth_revoked": True, "freeze_auth_revoked": True}
+        text, _ = format_alert("M", info, status="confirmé")
+        self.assertIn("└ Mint ✅ · Freeze ✅", text)
+
+    def test_auditor_mint_freeze_active(self):
+        info = {"name": "X", "mint_auth_revoked": False, "freeze_auth_revoked": False}
+        text, _ = format_alert("M", info, status="confirmé")
+        self.assertIn("└ Mint ❌ · Freeze ❌", text)
+
+    def test_auditor_mint_freeze_unknown(self):
+        text, _ = format_alert("M", {"name": "X"}, status="confirmé")
+        self.assertIn("└ Mint — · Freeze —", text)
+
 
 class TestProfileChecks(unittest.TestCase):
     def test_all_pass(self):
