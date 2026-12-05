@@ -590,6 +590,7 @@ class TestPollActive(unittest.TestCase):
         import time
         db.insert_coin(conn, "T1", "C", "C", "cr", time.time() - 60)  # coin "chaud" (créé < 2 h)
         col.rpc = FakeRpcPoll(curves={})
+        col._last_mcap["T1"] = 9000.0  # a franchi 6k$ -> éligible au backfill ciblé
         col.TRADE_INTERVAL_S = 0.05
 
         async def run_once():
@@ -710,6 +711,8 @@ class TestPollActive(unittest.TestCase):
         # coin récent mais déjà migré -> jamais sondé
         db.insert_coin(conn, "MIG", "C", "C", "cr", now - 60)
         db.mark_migrated(conn, "MIG", now - 10)
+        col._last_mcap["OLD_HOT"] = 9000.0
+        col._last_mcap["NEW"] = 9000.0
         col._poll_trades(now)
         self.assertNotIn("OLD_DEAD", col.rpc.sig_mints)
         self.assertIn("OLD_HOT", col.rpc.sig_mints)
@@ -728,6 +731,8 @@ class TestPollActive(unittest.TestCase):
                            mcap_usd=12500.0, price_usd=0.00001, holders=50,
                            top10_weight=0.2, creator_share=0.03)  # chaud via snapshot
         db.insert_coin(conn, "NEW", "C", "C", "cr", now - 60)
+        col._last_mcap["OLD"] = 9000.0
+        col._last_mcap["NEW"] = 9000.0
         col.TRADE_COINS_PER_CYCLE = 1
         col._poll_trades(now)
         self.assertEqual(col.rpc.sig_mints, ["NEW"])
@@ -745,6 +750,7 @@ class TestPollActive(unittest.TestCase):
             "s1": ["s0"],
         }}
         col.TRADE_SIG_LIMIT = 2
+        col._last_mcap["HOT"] = 9000.0
         col._poll_trades(now)          # sweep 1 : page récente, curseur posé sur s3
         col._poll_trades(now + 120)    # sweep 2 : remonte jusqu'à s3 -> s2, s1
         col._poll_trades(now + 240)    # sweep 3 : remonte jusqu'à s1 -> s0, page partielle -> done

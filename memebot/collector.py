@@ -786,7 +786,7 @@ class Collector:
                 self.journal.append({"type": "backfill_error", "error": str(exc), "ts": time.time()})
             self._check_api_health(time.time())
 
-    TRADE_COINS_PER_CYCLE = 50
+    TRADE_COINS_PER_CYCLE = 15  # backfill ciblé (coins > 6k$) : budget crédits RPC (Helius 1M/mois)
     TRADE_SIG_LIMIT = 8
     TRADE_TX_PER_COIN = 2
     TRADE_INTERVAL_S = 120.0  # backfill trades en tâche à part : ne bloque JAMAIS le cycle de polling
@@ -842,12 +842,16 @@ class Collector:
         sondé que tardivement (round-robin), on remonte son historique signature par signature ->
         aucun trade de lancement n'est perdu (le flux WS trades peut être down)."""
         rows = self.conn.execute(
-            "SELECT mint, creator FROM coins WHERE status='active' AND ("
+            "SELECT mint, creator FROM coins WHERE status='active' AND (curve_type IS NULL OR curve_type='standard') AND ("
             "  created_at > ?"
             "  OR mint IN (SELECT DISTINCT mint FROM snapshots WHERE ts > ?)"
             ") ORDER BY created_at DESC",
             (ts - 7200, ts - 21600),
         ).fetchall()
+        # Ciblage collecte 2 : on ne backfill les trades que des coins ayant franchi le seuil de
+        # vélocité (6k$) — les autres sont 'out' et ne nous intéressent pas (économie de crédits RPC)
+        vel = getattr(self.s, "velocity_mcap_usd", 6000.0)
+        rows = [r for r in rows if (self._last_mcap.get(r[0]) or 0.0) >= vel]
         if not rows:
             return
         start = self._trade_cycle % len(rows)

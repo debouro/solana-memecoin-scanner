@@ -115,3 +115,17 @@ class TestEnrichAtDecision(unittest.TestCase):
         self.assertEqual(status, "rug")
         ev = [e for e in journal.events if e.get("type") == "rug_flagged"]
         self.assertTrue(any("fees" in r for r in ev[0]["reasons"]))
+
+
+class TestBackfillTradesCible(unittest.TestCase):
+    def test_seuls_les_coins_ayant_atteint_6k_sont_backfilles(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = FakeRpcPoll(curves={})
+        now = 100000.0
+        db.insert_coin(conn, "HOT", "H", "H", "cr", now - 100, curve_type="standard")   # a atteint 6k
+        db.insert_coin(conn, "COLDP", "C", "C", "cr", now - 100, curve_type="standard")  # jamais 6k
+        col._last_mcap["HOT"] = 9000.0
+        col._last_mcap["COLDP"] = 1000.0
+        col._poll_trades(now)
+        self.assertIn("HOT", col.rpc.sig_mints)
+        self.assertNotIn("COLDP", col.rpc.sig_mints)
