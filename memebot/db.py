@@ -134,10 +134,12 @@ def _migrate(conn: sqlite3.Connection) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(watch_alerts)").fetchall()}
     if "direction" not in cols:
         conn.execute("ALTER TABLE watch_alerts ADD COLUMN direction TEXT NOT NULL DEFAULT 'up'")
-    snap_cols = {r[1] for r in conn.execute("PRAGMA table_info(snapshots)").fetchall()}
-    for col, decl in (("fees_paid_sol", "REAL"), ("dust_wallet_pct", "REAL")):
-        if col not in snap_cols:
-            conn.execute(f"ALTER TABLE snapshots ADD COLUMN {col} {decl}")
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    if "snapshots" in tables:
+        snap_cols = {r[1] for r in conn.execute("PRAGMA table_info(snapshots)").fetchall()}
+        for col, decl in (("fees_paid_sol", "REAL"), ("dust_wallet_pct", "REAL")):
+            if col not in snap_cols:
+                conn.execute(f"ALTER TABLE snapshots ADD COLUMN {col} {decl}")
 
 
 def set_meta(conn: sqlite3.Connection, key: str, value) -> None:
