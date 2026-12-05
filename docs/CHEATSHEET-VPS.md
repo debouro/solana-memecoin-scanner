@@ -126,3 +126,17 @@ sqlite3 memebot.db "SELECT COUNT(*) AS total, CAST(strftime('%s','now')-MAX(crea
 ```
 
 `age_dernier_coin_s` doit retomber sous ~120 s même pendant une panne WS (`ws_error ... HTTP 502`).
+
+## Enrichissement des métadonnées IPFS (V2, après la collecte — branche vibe/v2-meta-enrich-4774e3)
+
+Commande hors ligne à lancer à J+14 (ne touche pas au collecteur) :
+
+```bash
+python3 -m memebot.cli enrich-meta    # lit metadata_uri de chaque coin via gateways IPFS publics
+python3 -m memebot.cli profile        # inclut alors les features meta:has_twitter/has_telegram/has_website/desc_len
+```
+
+Gateways utilisés (failover, round-robin) : `gateway.pinata.cloud`, `ipfs.aleph.cloud`,
+`ipfs.filebase.io` (`ipfs.io`/`dweb.link` sont sunsetés depuis le 2026-09-21).
+Réglages : `IPFS_GATEWAYS`, `META_ENRICH_LIMIT` (défaut 5000), `META_ENRICH_SLEEP_S` (défaut 0.2).
+Sémantique : métadonnée immutable (création) → aucun lookahead ; coin sans meta lue = NULL, jamais 0.
