@@ -884,5 +884,49 @@ class TestWsHealthAlert(unittest.TestCase):
         self.assertEqual(sent, [])
 
 
+class TestMaybeAlertInfo(unittest.TestCase):
+    def test_fees_dust_transmitted_to_alert_info(self):
+        # la fiche d'alerte doit contenir fees_paid_sol + dust_wallet_pct du dernier snapshot
+        from memebot import collector as collector_mod
+        col, conn, journal = make_collector(FakeDex({}))
+        now = 1_000_000.0
+        db.insert_coin(conn, "MINT_A", "Coin", "COIN", "cr", now - 60)
+        db.insert_snapshot(conn, mint="MINT_A", ts=now - 30, trigger="mcap_12000",
+                           mcap_usd=12100.0, price_usd=0.00001, holders=120,
+                           top10_weight=0.2, creator_share=0.03,
+                           fees_paid_sol=12.5, dust_wallet_pct=0.32)
+        captured = {}
+        orig = collector_mod.alerter.maybe_alert
+        def fake_maybe_alert(c, s, mint, info, send):
+            captured["info"] = info
+            return "sent"
+        collector_mod.alerter.maybe_alert = fake_maybe_alert
+        try:
+            col._maybe_alert("MINT_A", now, 12100.0, [SimpleNamespace(label="mcap_12000")])
+        finally:
+            collector_mod.alerter.maybe_alert = orig
+        info = captured["info"]
+        self.assertEqual(info["fees_paid_sol"], 12.5)
+        self.assertAlmostEqual(info["dust_wallet_pct"], 32.0)  # fraction -> %
+
+    def test_fees_dust_none_when_snapshot_has_none(self):
+        from memebot import collector as collector_mod
+        col, conn, journal = make_collector(FakeDex({}))
+        now = 1_000_000.0
+        db.insert_coin(conn, "MINT_B", "Coin", "COIN", "cr", now - 60)
+        db.insert_snapshot(conn, mint="MINT_B", ts=now - 30, trigger="mcap_12000",
+                           mcap_usd=12100.0, price_usd=0.00001, holders=None,
+                           top10_weight=None, creator_share=None)
+        captured = {}
+        orig = collector_mod.alerter.maybe_alert
+        collector_mod.alerter.maybe_alert = lambda c, s, mint, info, send: captured.setdefault("info", info) or "sent"
+        try:
+            col._maybe_alert("MINT_B", now, 12100.0, [SimpleNamespace(label="mcap_12000")])
+        finally:
+            collector_mod.alerter.maybe_alert = orig
+        self.assertIsNone(captured["info"]["fees_paid_sol"])
+        self.assertIsNone(captured["info"]["dust_wallet_pct"])
+
+
 if __name__ == "__main__":
     unittest.main()

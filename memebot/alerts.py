@@ -15,6 +15,8 @@ PROFILE_A_ZONE_MAX_USD = 20000.0
 PROFILE_A_MIN_HOLDERS = 100
 PROFILE_A_MAX_DEV_PCT = 10.0
 TOP10_RULE_PCT = 25.0
+FEES_RULE_MIN_SOL = 4.0    # fees payées à 12k$ < 4 SOL -> suspect (meme seuil que rug.py)
+DUST_RULE_MAX_PCT = 50.0   # >= 50 % de wallets poussière -> suspect (meme seuil que rug.py)
 
 
 def fmt_usd(v):
@@ -50,6 +52,13 @@ def fmt_x(v):
     if v is None:
         return "—"
     return f"{v:.1f}x"
+
+
+def fmt_sol(v):
+    """12.345 -> '12.35 SOL', None -> '—'."""
+    if v is None:
+        return "—"
+    return f"{v:.2f} SOL"
 
 
 def alert_badge(status: str) -> str:
@@ -95,6 +104,16 @@ def format_alert(mint: str, info: dict, *, status: str):
     top10_detail = (f"{fmt_pct(top10)} (seuil < {TOP10_RULE_PCT:.0f} %, hors règle)"
                     if top10 is not None and top10 >= TOP10_RULE_PCT
                     else (fmt_pct(top10) if top10 is not None else "—"))
+    fees = info.get("fees_paid_sol")
+    fees_mark = "—" if fees is None else ("✅" if fees >= FEES_RULE_MIN_SOL else "❌")
+    fees_detail = fmt_sol(fees)
+    if fees is not None and fees < FEES_RULE_MIN_SOL:
+        fees_detail += f" (rug si < {FEES_RULE_MIN_SOL:.0f} SOL)"
+    dust = info.get("dust_wallet_pct")
+    dust_mark = "—" if dust is None else ("❌" if dust >= DUST_RULE_MAX_PCT else "✅")
+    dust_detail = fmt_pct(dust)
+    if dust is not None and dust >= DUST_RULE_MAX_PCT:
+        dust_detail += f" (rug si ≥ {DUST_RULE_MAX_PCT:.0f} %)"
     decision_time = ""
     if t0 is not None and created is not None:
         decision_time = time.strftime("%H:%M:%S", time.gmtime(created + t0))
@@ -122,6 +141,8 @@ def format_alert(mint: str, info: dict, *, status: str):
         "",
         "Auditor (info, avant migration)",
         f"├ Top 10 {top10_mark} {top10_detail}",
+        f"├ Fees {fees_mark} {fees_detail}",
+        f"├ Dust wallets {dust_mark} {dust_detail}",
         "└ Mint · Freeze · LP · Pool · Délégations : n/a avant migration",
         "",
         f"Règle v{__version__} · profil A · décision à t0 + {t0} s" + (f" ({decision_time})" if decision_time else ""),

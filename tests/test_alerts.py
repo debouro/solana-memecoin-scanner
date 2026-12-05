@@ -1,7 +1,7 @@
 import unittest
 
 from memebot.alerts import (
-    alert_badge, build_alert, fmt_age, fmt_usd, fmt_x, format_alert, profile_checks,
+    alert_badge, build_alert, fmt_age, fmt_sol, fmt_usd, fmt_x, format_alert, profile_checks,
 )
 
 
@@ -40,6 +40,11 @@ class TestFormatHelpers(unittest.TestCase):
     def test_fmt_x(self):
         self.assertEqual(fmt_x(1.04), "1.0x")
         self.assertEqual(fmt_x(None), "—")
+
+    def test_fmt_sol(self):
+        self.assertEqual(fmt_sol(12.345), "12.35 SOL")
+        self.assertEqual(fmt_sol(4.0), "4.00 SOL")
+        self.assertEqual(fmt_sol(None), "—")
 
     def test_badge(self):
         self.assertEqual(alert_badge("confirmé"), "PAPER")
@@ -104,6 +109,25 @@ class TestFormatAlert(unittest.TestCase):
         self.assertNotIn("Holders = 0", text)
         checks = profile_checks({})
         self.assertTrue(all(c["detail"] == "—" for c in checks))
+
+    def test_auditor_fees_dust_ok(self):
+        info = {"name": "X", "fees_paid_sol": 12.345, "dust_wallet_pct": 32.0}
+        text, _ = format_alert("M", info, status="confirmé")
+        self.assertIn("├ Fees ✅ 12.35 SOL", text)
+        self.assertIn("├ Dust wallets ✅ 32,00 %", text)
+
+    def test_auditor_fees_dust_rug(self):
+        info = {"name": "X", "fees_paid_sol": 1.2, "dust_wallet_pct": 68.0}
+        text, _ = format_alert("M", info, status="confirmé")
+        self.assertIn("├ Fees ❌ 1.20 SOL (rug si < 4 SOL)", text)
+        self.assertIn("├ Dust wallets ❌ 68,00 % (rug si ≥ 50 %)", text)
+
+    def test_auditor_fees_dust_missing(self):
+        text, _ = format_alert("M", {"name": "X"}, status="confirmé")
+        self.assertIn("├ Fees — —", text)
+        self.assertIn("├ Dust wallets — —", text)
+        self.assertNotIn("Fees ✅ 0", text)
+        self.assertNotIn("Dust wallets ✅ 0", text)
 
 
 class TestProfileChecks(unittest.TestCase):

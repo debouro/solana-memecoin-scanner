@@ -571,8 +571,8 @@ class Collector:
             "SELECT name, symbol, created_at FROM coins WHERE mint=?", (mint,)
         ).fetchone()
         snaps = self.conn.execute(
-            "SELECT mcap_usd, holders, top10_weight, creator_share, ts FROM snapshots "
-            "WHERE mint=? ORDER BY ts DESC LIMIT 2",
+            "SELECT mcap_usd, holders, top10_weight, creator_share, ts, fees_paid_sol, dust_wallet_pct "
+            "FROM snapshots WHERE mint=? ORDER BY ts DESC LIMIT 2",
             (mint,),
         ).fetchall()
         bundles = self.conn.execute(
@@ -583,7 +583,7 @@ class Collector:
             dt_min = (snaps[0][4] - snaps[1][4]) / 60.0
             if dt_min > 0:
                 velocity_usd_min = (snaps[0][0] - snaps[1][0]) / dt_min
-        last = snaps[0] if snaps else (None, None, None, None, None)
+        last = snaps[0] if snaps else (None, None, None, None, None, None, None)
         threshold = self.s.mcap_thresholds_usd[0]
         info = {
             "name": row[0] if row else None,
@@ -604,6 +604,8 @@ class Collector:
             "top10_pct": (last[2] * 100) if last[2] is not None else None,
             "creator_share_pct": (last[3] * 100) if last[3] is not None else None,
             "bundles_count": bundles,
+            "fees_paid_sol": last[5],
+            "dust_wallet_pct": (last[6] * 100) if last[6] is not None else None,
         }
         status = alerter.maybe_alert(self.conn, self.s, mint, info, self._alert_sender())
         self.journal.append({
