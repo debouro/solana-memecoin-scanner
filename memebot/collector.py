@@ -537,6 +537,11 @@ class Collector:
 
     CURVE_COINS_PER_CYCLE = 250  # round-robin : un cycle doit rester sous gap_threshold_s (60 s)
     CURVE_PRIORITY_CAP = 200     # plafond des coins prioritaires (jeunes < 2 h / proches du seuil) par cycle
+    # Anti-latence : les coins très jeunes (< 15 min) sont TOUJOURS relus à chaque cycle,
+    # même si le plafond prioritaire est atteint -> le franchissement de seuil est détecté
+    # en temps réel (mcap on-chain depuis la bonding curve), pas au prochain round-robin.
+    YOUNG_ALWAYS_WINDOW_S = 900
+    YOUNG_ALWAYS_CAP = 200
 
     async def poll_active(self, ts: float) -> None:
         self._check_ws_health(ts)
@@ -569,7 +574,12 @@ class Collector:
             key=lambda m: created_map[m],
             reverse=True,
         )
-        priority = near | set(recent[: self.CURVE_PRIORITY_CAP])
+        young = sorted(
+            (m for m, c in tracked_rows if c and c >= ts - self.YOUNG_ALWAYS_WINDOW_S),
+            key=lambda m: created_map[m],
+            reverse=True,
+        )
+        priority = near | set(young[: self.YOUNG_ALWAYS_CAP]) | set(recent[: self.CURVE_PRIORITY_CAP])
         # round-robin sur le reste : avec des milliers de coins actifs, tout relire à chaque cycle
         # fait dépasser 60 s -> faux trous à chaque cycle
         start = self._curve_cycle % len(tracked) if tracked else 0

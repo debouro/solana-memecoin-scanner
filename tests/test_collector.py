@@ -633,7 +633,8 @@ class TestPollActive(unittest.TestCase):
         col.rpc = FakeRpcPoll(curves={})
         now = 100000.0
         for i in range(10):
-            db.insert_coin(conn, f"R{i}", "C", "C", "cr", now - 60 - i)  # tous récents
+            # récents mais hors fenêtre "young always" (900 s) : le cap prioritaire s'applique
+            db.insert_coin(conn, f"R{i}", "C", "C", "cr", now - 1000 - i)
         col.CURVE_COINS_PER_CYCLE = 2
         col.CURVE_PRIORITY_CAP = 3
         asyncio.run(col.poll_active(now))
@@ -643,6 +644,22 @@ class TestPollActive(unittest.TestCase):
         self.assertLessEqual(len(polled), 3 + 2)  # cap priorité + round-robin
         # les plus récents d'abord
         self.assertIn("R0", polled)
+
+    def test_tres_jeunes_coins_toujours_sondes_meme_hors_round_robin(self):
+        # anti-latence : un coin < 15 min est relu à CHAQUE cycle, même si le round-robin
+        # (CURVE_COINS_PER_CYCLE) ne l'atteint pas -> détection de seuil en temps réel
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = FakeRpcPoll(curves={})
+        now = 100000.0
+        for i in range(6):
+            db.insert_coin(conn, f"OLD{i}", "C", "C", "cr", now - 10000)  # vieux -> round-robin
+        db.insert_coin(conn, "YOUNG", "C", "C", "cr", now - 30)          # très jeune
+        col.CURVE_COINS_PER_CYCLE = 2
+        asyncio.run(col.poll_active(now))
+        polled = set()
+        for c in col.rpc.calls:
+            polled.update(c)
+        self.assertIn("YOUNG", polled)  # jeune sondé même avec un round-robin de 2
 
     def test_erreur_rpc_ne_provoque_pas_de_fausse_migration(self):
         # régression : un 429 ne doit PAS être lu comme "courbe disparue = migré"
