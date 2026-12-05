@@ -842,7 +842,7 @@ class Collector:
         sondé que tardivement (round-robin), on remonte son historique signature par signature ->
         aucun trade de lancement n'est perdu (le flux WS trades peut être down)."""
         rows = self.conn.execute(
-            "SELECT mint, creator FROM coins WHERE status='active' AND (curve_type IS NULL OR curve_type='standard') AND ("
+            "SELECT mint, creator FROM coins WHERE status IN ('active','migrated') AND (curve_type IS NULL OR curve_type='standard') AND ("
             "  created_at > ?"
             "  OR mint IN (SELECT DISTINCT mint FROM snapshots WHERE ts > ?)"
             ") ORDER BY created_at DESC",
