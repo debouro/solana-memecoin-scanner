@@ -1,0 +1,34 @@
+"""Détection de rugs à l'instant de décision (aucun lookahead : que des données <= t_décision).
+
+Seuils lus via getattr(settings, ...) avec défauts, ajustables dans le .env :
+- rug_creator_share_max (0.25)   : part du créateur dans les holders au seuil
+- rug_top10_max (0.55)           : poids du top 10
+- rug_fees_min_sol (4.0)         : fees payés au franchissement de 12k$ (solde bonding curve)
+- rug_dust_wallet_max (0.5)      : % de holders avec un solde wallet 0.005-0.1 SOL
+- rug_fresh_holdings_max (0.9)   : % de holders "fresh" (créés < 1 h)
+- bundle                       : au moins un achat bundle -> rug
+- pnl < -90 % (rétrospectif)     : chute brutale
+"""
+
+
+def is_rug(*, creator_share=None, top10_weight=None, fees_paid_sol=None,
+           dust_wallet_pct=None, fresh_holdings_pct=None, bundle_buys=0,
+           pnl_pct=None, s=None) -> tuple:
+    """Retourne (rug: bool, raisons: [str])."""
+    g = lambda name, default: getattr(s, name, default) if s is not None else default
+    reasons = []
+    if creator_share is not None and creator_share >= g("rug_creator_share_max", 0.25):
+        reasons.append(f"creator_share={creator_share:.2f}")
+    if top10_weight is not None and top10_weight >= g("rug_top10_max", 0.55):
+        reasons.append(f"top10={top10_weight:.2f}")
+    if fees_paid_sol is not None and fees_paid_sol < g("rug_fees_min_sol", 4.0):
+        reasons.append(f"fees={fees_paid_sol:.2f}SOL")
+    if dust_wallet_pct is not None and dust_wallet_pct >= g("rug_dust_wallet_max", 0.5):
+        reasons.append(f"dust_wallets={dust_wallet_pct:.2f}")
+    if fresh_holdings_pct is not None and fresh_holdings_pct >= g("rug_fresh_holdings_max", 0.9):
+        reasons.append(f"fresh={fresh_holdings_pct:.2f}")
+    if bundle_buys and bundle_buys > 0:
+        reasons.append(f"bundle x{bundle_buys}")
+    if pnl_pct is not None and pnl_pct < -0.9:
+        reasons.append("pnl<-90%")
+    return bool(reasons), reasons

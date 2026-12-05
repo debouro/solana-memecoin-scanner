@@ -216,6 +216,12 @@ def add_gap(conn, *, mint, start_ts, end_ts, kind) -> None:
     conn.commit()
 
 
+def set_status(conn, mint, status) -> None:
+    """Statut libre : 'active', 'migrated', 'dead' (filtre vélocité), 'rug' (filtre anti-rug)."""
+    conn.execute("UPDATE coins SET status=? WHERE mint=?", (status, mint))
+    conn.commit()
+
+
 def mark_migrated(conn, mint, migrated_at) -> None:
     conn.execute("UPDATE coins SET status='migrated', migrated_at=? WHERE mint=?", (migrated_at, mint))
     conn.commit()

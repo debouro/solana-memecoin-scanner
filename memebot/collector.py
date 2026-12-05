@@ -194,6 +194,7 @@ class Collector:
         self._curve_cycle = 0
         self._no_curve: dict = {}
         self._last_mcap: dict = {}  # dernière mcap connue par coin (pour prioriser le polling)
+        self._reached_velocity: set = set()  # mints ayant déjà atteint le seuil de vélocité (6k$)
         self._tracked_mints: set = set()  # coins suivis (filtre du flux WS trades)
         self._rss_last = 0.0
         self._sol_price = None
@@ -346,6 +347,7 @@ class Collector:
                 self.journal.append({"type": "curve_mcap_fallback_dex", "mint": mint,
                                      "mcap_usd": mcap_usd, "ts": ts})
         self._last_mcap[mint] = mcap_usd  # pour prioriser le prochain polling (seuils proches)
+        self._apply_velocity_filter(mint, ts, mcap_usd)
         triggers = self._tracker(mint).update(ts, mcap_usd)
         creator_row = self.conn.execute("SELECT creator FROM coins WHERE mint=?", (mint,)).fetchone()
         creator = creator_row[0] if creator_row else None
@@ -374,11 +376,71 @@ class Collector:
                                  "mcap_usd": mcap_usd, "price_usd": price_usd, "ts": trigger.at_ts})
         decision_label = f"mcap_{int(self.s.mcap_thresholds_usd[0])}"
         if any(t.label == decision_label for t in triggers):
+            self._rug_check_at_decision(mint, ts, triggers)
             self._maybe_alert(mint, ts, mcap_usd, triggers)
         if mcap_usd is not None:
             for alert_id in watch.fire_due(self.conn, mint, mcap_usd, ts, self._watch_sender()):
                 self.journal.append({"type": "watch_alert_fired", "mint": mint,
                                      "alert_id": alert_id, "mcap_usd": mcap_usd, "ts": ts})
+    def _apply_velocity_filter(self, mint: str, ts: float, mcap_usd) -> None:
+        """Filtre vélocité : un coin standard actif doit atteindre `velocity_mcap_usd` (6k$)
+        dans les `velocity_window_s` (300 s) suivant sa création, sinon status='dead'
+        (il sort de la liste 'active' -> plus sondé, plus suivi)."""
+        if not getattr(self.s, "velocity_filter_enabled", True):
+            return
+        row = self.conn.execute(
+            "SELECT created_at, status, curve_type FROM coins WHERE mint=?", (mint,)
+        ).fetchone()
+        if not row or row[1] != "active" or row[2] != "standard":
+            return
+        created_at = row[0] or ts
+        mcap_goal = getattr(self.s, "velocity_mcap_usd", 6000.0)
+        if (mcap_usd or 0.0) >= mcap_goal:
+            self._reached_velocity.add(mint)
+            return
+        if mint in self._reached_velocity:
+            return
+        if ts - created_at >= getattr(self.s, "velocity_window_s", 300.0):
+            db.set_status(self.conn, mint, "dead")
+            self.journal.append({"type": "velocity_filter_dead", "mint": mint,
+                                 "age_s": int(ts - created_at), "mcap_usd": mcap_usd, "ts": ts})
+
+    def _rug_check_at_decision(self, mint: str, ts: float, triggers) -> None:
+        """Au franchissement du seuil de décision (12k$) : rug-check avec les signaux
+        connus à t_décision (holder stats depuis les trades + bundles). Si rug ->
+        status='rug' (exclu des labels, plus sondé). Les champs enrichis (fees, dust)
+        seront ajoutés au snapshot par le point 3 du plan."""
+        from . import rug as rug_mod
+        decision_label = f"mcap_{int(self.s.mcap_thresholds_usd[0])}"
+        if not any(t.label == decision_label for t in triggers):
+            return
+        row = self.conn.execute(
+            "SELECT creator, status FROM coins WHERE mint=?", (mint,)
+        ).fetchone()
+        if not row or row[1] != "active":
+            return
+        creator = row[0]
+        trows = self.conn.execute(
+            "SELECT trader, side, token_amount, is_creator FROM trades WHERE mint=? AND ts<=?",
+            (mint, ts),
+        ).fetchall()
+        hstats = holders.compute_holder_stats(
+            [{"trader": r[0], "side": r[1], "token_amount": r[2], "is_creator": r[3]} for r in trows],
+            creator=creator,
+        )
+        bundle_buys = self.conn.execute(
+            "SELECT COUNT(*) FROM trades WHERE mint=? AND ts<=? AND is_bundle=1", (mint, ts)
+        ).fetchone()[0]
+        is_rug, reasons = rug_mod.is_rug(
+            creator_share=hstats.get("creator_share"),
+            top10_weight=hstats.get("top10_weight"),
+            bundle_buys=bundle_buys,
+            s=self.s,
+        )
+        if is_rug:
+            db.set_status(self.conn, mint, "rug")
+            self.journal.append({"type": "rug_flagged", "mint": mint, "reasons": reasons, "ts": ts})
+
     def _notify_owner(self, text: str) -> None:
         token = self.s.telegram_bot_token
         owner = db.get_meta(self.conn, "owner_chat_id")
