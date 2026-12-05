@@ -1,0 +1,856 @@
+import asyncio
+import sqlite3
+import struct
+import unittest
+from types import SimpleNamespace
+
+from memebot import bonding, db
+from memebot.collector import (
+    Collector,
+    backfill_curve_types,
+    fetch_curves_robust,
+    next_backoff,
+    route_event,
+)
+
+
+def make_account(vtr, vsr, rtr, rsr, supply, complete=0):
+    return struct.pack("<8s5QB", b"\x00" * 8, vtr, vsr, rtr, rsr, supply, complete)
+
+
+class TestBackoff(unittest.TestCase):
+    def test_backoff_grows_and_is_capped(self):
+        self.assertEqual(next_backoff(1.0), 2.0)
+        self.assertEqual(next_backoff(2.0), 4.0)
+        self.assertEqual(next_backoff(45.0), 60.0)
+        self.assertEqual(next_backoff(100.0), 60.0)
+
+
+class TestRouteEvent(unittest.TestCase):
+    def test_create_event_is_new_token_not_trade(self):
+        # un événement de création contient signature + mint : il ne doit pas être pris pour un trade
+        event = {
+            "signature": "5abc...",
+            "mint": "PumpMint111",
+            "txType": "create",
+            "name": "MyCoin",
+            "symbol": "MYC",
+            "traderPublicKey": "Creator",
+        }
+        self.assertEqual(route_event(event), "new_token")
+
+    def test_migration_event(self):
+        self.assertEqual(route_event({"txType": "migrate", "mint": "M"}), "migration")
+
+    def test_trade_event(self):
+        event = {"signature": "9xyz", "mint": "PumpMint111", "txType": "buy", "isBuy": True}
+        self.assertEqual(route_event(event), "trade")
+
+    def test_create_without_txtype_but_with_name(self):
+        self.assertEqual(route_event({"mint": "M", "name": "Coin"}), "new_token")
+
+    def test_unknown_event(self):
+        self.assertIsNone(route_event({}))
+        self.assertIsNone(route_event({"hello": "world"}))
+
+
+class FakeDex:
+    def __init__(self, mcaps):
+        self.mcaps = mcaps
+        self.calls = 0
+
+    def token_prices(self, mints):
+        self.calls += 1
+        return {m: {"marketCap": self.mcaps.get(m)} for m in mints}
+
+
+class FakeGecko:
+    def sol_price_usd(self):
+        return 100.0
+
+
+class FakeGeckoDown:
+    def sol_price_usd(self):
+        raise ConnectionError("CERTIFICATE_VERIFY_FAILED")
+
+
+class FakeJournal:
+    def __init__(self):
+        self.events = []
+
+    def append(self, e):
+        self.events.append(e)
+
+
+def make_collector(dex, stop_file="/tmp/memebot-test-stop-inexistant"):
+    conn = sqlite3.connect(":memory:", check_same_thread=False)  # _trades_loop tourne en to_thread
+    db.init_db(conn)
+    journal = FakeJournal()
+    s = SimpleNamespace(
+        paper_only=True,
+        gap_threshold_s=60.0,
+        ws_alert_down_s=60.0,
+        mcap_thresholds_usd=(12000.0, 15000.0, 20000.0),
+        snapshot_offsets_s=(30.0,),
+        stop_file=stop_file,
+        telegram_bot_token="",
+        request_timeout_s=5.0,
+        allow_unvalidated_alerts=False,
+        post_migration_offsets_s=(),
+    )
+    return Collector(s, conn, journal, None, None, dex, FakeGecko()), conn, journal
+
+
+class TestProcessCoinCurveFallback(unittest.TestCase):
+    def test_inconsistent_curve_falls_back_to_dexscreener_for_watch_alerts(self):
+        mint = "mint1"
+        dex = FakeDex({mint: 11000.0})
+        col, conn, journal = make_collector(dex)
+        db.insert_coin(conn, mint, "Pork Pork", "PORK", "creator1", 1000.0)
+        alert_id = db.add_watch_alert(conn, 42, mint, 10000.0, 1000.0, direction="up")
+        # vtr absurde -> mcap courbe illisible (mcap_sol >> vsr)
+        raw = make_account(3_300_000_000_000, 30_000_000_000, 0, 0, bonding.STANDARD_SUPPLY_RAW)
+        col.process_coin(mint, 2000.0, raw, dex_fallback=True)  # mint avec alerte /alerte active
+        fallback = [e for e in journal.events if e.get("type") == "curve_mcap_fallback_dex"]
+        self.assertEqual(len(fallback), 1)
+        self.assertEqual(fallback[0]["mcap_usd"], 11000.0)
+        fired = [e for e in journal.events if e.get("type") == "watch_alert_fired"]
+        self.assertEqual([e["alert_id"] for e in fired], [alert_id])
+        self.assertEqual(fired[0]["mcap_usd"], 11000.0)
+        self.assertEqual(db.due_watch_alerts(conn, mint), [])
+
+    def test_inconsistent_curve_dex_mcap_drives_tracker_snapshot(self):
+        mint = "mint2"
+        dex = FakeDex({mint: 13000.0})
+        col, conn, journal = make_collector(dex)
+        db.insert_coin(conn, mint, "Coin", "CN", "creator2", 1000.0)
+        raw = make_account(3_300_000_000_000, 30_000_000_000, 0, 0, bonding.STANDARD_SUPPLY_RAW)
+        col.process_coin(mint, 2000.0, raw, dex_fallback=True)
+        row = conn.execute(
+            "SELECT trigger, mcap_usd FROM snapshots WHERE mint=?", (mint,)
+        ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertEqual(row[0], "mcap_12000")
+        self.assertEqual(row[1], 13000.0)
+
+    def test_consistent_curve_does_not_call_dexscreener(self):
+        mint = "mint3"
+        dex = FakeDex({mint: 999999.0})
+        col, conn, journal = make_collector(dex)
+        db.insert_coin(conn, mint, "Ok", "OK", "creator3", 1000.0)
+        # courbe standard prouvée à la création (vtr-rtr=73e12, vsr-rsr=30 SOL)
+        raw = make_account(1_073_000_000_000_000, 30_000_000_000,
+                           1_000_000_000_000_000, 0, bonding.STANDARD_SUPPLY_RAW)
+        col.process_coin(mint, 2000.0, raw)
+        self.assertEqual(dex.calls, 0)
+        self.assertEqual([e for e in journal.events if e.get("type") == "curve_mcap_fallback_dex"], [])
+        row = conn.execute("SELECT mcap_usd FROM snapshots WHERE mint=?", (mint,)).fetchone()
+        self.assertIsNone(row)  # mcap ~ 2796 $ < 12000 : aucun seuil franchi
+        ctype = conn.execute("SELECT curve_type FROM coins WHERE mint=?", (mint,)).fetchone()[0]
+        self.assertEqual(ctype, "standard")
+
+    def test_non_standard_curve_labelled_unknown_and_uses_dex(self):
+        # cas réel Pork Pork (test-rpc) : écarts virtuels impossibles -> type 'unknown', mcap DexScreener
+        mint = "mint4"
+        dex = FakeDex({mint: 11000.0})
+        col, conn, journal = make_collector(dex)
+        db.insert_coin(conn, mint, "Pork Pork", "PORK", "creator4", 1000.0)
+        raw = make_account(1_072_664_765_013_643, 159_695_752_586_648,
+                           792_764_765_013_643, 49_893_386_247, bonding.STANDARD_SUPPLY_RAW)
+        col.process_coin(mint, 2000.0, raw, dex_fallback=True)
+        ctype = conn.execute("SELECT curve_type FROM coins WHERE mint=?", (mint,)).fetchone()[0]
+        self.assertEqual(ctype, "unknown")
+        self.assertEqual(
+            [e["mcap_usd"] for e in journal.events if e.get("type") == "curve_mcap_fallback_dex"],
+            [11000.0],
+        )
+
+    def test_mayhem_curve_labelled_mayhem_and_mcap_none(self):
+        mint = "mint5"
+        dex = FakeDex({mint: None})
+        col, conn, journal = make_collector(dex)
+        db.insert_coin(conn, mint, "May", "MAY", "creator5", 1000.0)
+        raw = make_account(2_146_000_000_000_000, 30_000_000_000,
+                           2_000_000_000_000_000, 0, bonding.MAYHEM_SUPPLY_RAW)
+        col.process_coin(mint, 2000.0, raw)  # pas d'alerte /alerte -> aucun appel DexScreener
+        ctype = conn.execute("SELECT curve_type FROM coins WHERE mint=?", (mint,)).fetchone()[0]
+        self.assertEqual(ctype, "mayhem")
+        self.assertEqual(dex.calls, 0)
+        self.assertEqual([e for e in journal.events if e.get("type") == "curve_mcap_fallback_dex"], [])
+        row = conn.execute("SELECT mcap_usd FROM snapshots WHERE mint=?", (mint,)).fetchone()
+        self.assertIsNone(row)
+
+    def test_non_standard_without_watch_makes_no_dex_call(self):
+        # régression : le fallback DexScreener ne doit pas être appelé pour chaque coin non standard
+        mint = "mint6"
+        dex = FakeDex({mint: 11000.0})
+        col, conn, journal = make_collector(dex)
+        db.insert_coin(conn, mint, "Pork", "PRK", "creator6", 1000.0)
+        raw = make_account(1_072_664_765_013_643, 159_695_752_586_648,
+                           792_764_765_013_643, 49_893_386_247, bonding.STANDARD_SUPPLY_RAW)
+        col.process_coin(mint, 2000.0, raw, dex_fallback=False)
+        self.assertEqual(dex.calls, 0)
+        self.assertEqual([e for e in journal.events if e.get("type") == "curve_mcap_fallback_dex"], [])
+        ctype = conn.execute("SELECT curve_type FROM coins WHERE mint=?", (mint,)).fetchone()[0]
+        self.assertEqual(ctype, "unknown")
+
+
+class FakeRpcCurves:
+    def __init__(self, data):
+        self.data = data
+
+    def get_bonding_curves(self, mints):
+        return {m: self.data.get(m) for m in mints}
+
+
+class TestBackfillCurveTypes(unittest.TestCase):
+    def test_backfill_reclasse_uniquement_les_non_classes(self):
+        conn = sqlite3.connect(":memory:")
+        db.init_db(conn)
+        db.insert_coin(conn, "Std", "S", "S", "C", 1.0)                          # NULL -> à reclasser
+        db.insert_coin(conn, "May2", "M2", "M2", "C", 2.0)                       # NULL -> à reclasser
+        db.insert_coin(conn, "Gone", "G", "G", "C", 3.0)                         # NULL, compte absent
+        db.insert_coin(conn, "Deja", "D", "D", "C", 4.0, curve_type="standard")  # déjà classé : ignoré
+        raw_std = make_account(1_073_000_000_000_000, 30_000_000_000,
+                               1_000_000_000_000_000, 0, bonding.STANDARD_SUPPLY_RAW)
+        raw_may = make_account(2_146_000_000_000_000, 30_000_000_000,
+                               2_000_000_000_000_000, 0, bonding.MAYHEM_SUPPLY_RAW)
+        rpc = FakeRpcCurves({"Std": raw_std, "May2": raw_may, "Gone": None})
+        out = backfill_curve_types(conn, rpc)
+        self.assertEqual(out["a_traiter"], 3)
+        self.assertEqual(out["standard"], 1)
+        self.assertEqual(out["mayhem"], 1)
+        self.assertEqual(out["sans_compte"], 1)
+        self.assertEqual(out["erreurs_rpc"], 0)
+        get = lambda m: conn.execute("SELECT curve_type FROM coins WHERE mint=?", (m,)).fetchone()[0]
+        self.assertEqual(get("Std"), "standard")
+        self.assertEqual(get("May2"), "mayhem")
+        self.assertIsNone(get("Gone"))       # jamais deviné
+        self.assertEqual(get("Deja"), "standard")  # inchangé
+
+    def test_backfill_detail_unknown(self):
+        conn = sqlite3.connect(":memory:")
+        db.init_db(conn)
+        db.insert_coin(conn, "BadK", "B", "B", "C", 1.0)   # supply 1 Md mais produit faux
+        db.insert_coin(conn, "BadS", "S", "S", "C", 2.0)   # supply ni 1 Md ni 2 Md
+        db.insert_coin(conn, "Short", "H", "H", "C", 3.0)  # compte trop court
+        raw_badk = make_account(1_072_664_765_013_643, 159_695_752_586_648,
+                                792_764_765_013_643, 49_893_386_247, bonding.STANDARD_SUPPLY_RAW)
+        raw_bads = make_account(1_073_000_000_000_000, 30_000_000_000,
+                                1_000_000_000_000_000, 0, 999)
+        rpc = FakeRpcCurves({"BadK": raw_badk, "BadS": raw_bads, "Short": b"\x00" * 20})
+        out = backfill_curve_types(conn, rpc)
+        self.assertEqual(out["unknown"], 3)
+        self.assertEqual(out["unknown_detail"], {"supply_inconnue": 1, "produit_faux": 1, "parse_ko": 1})
+
+    def test_backfill_repare_les_fausses_migrations(self):
+        # coin marqué 'migrated' à cause d'erreurs RPC, mais sa courbe existe et n'est pas clôturée
+        conn = sqlite3.connect(":memory:")
+        db.init_db(conn)
+        db.insert_coin(conn, "Fake", "F", "F", "C", 1.0)  # curve_type NULL
+        db.mark_migrated(conn, "Fake", 2.0)
+        raw_std = make_account(1_073_000_000_000_000, 30_000_000_000,
+                               793_100_000_000_000, 0, bonding.STANDARD_SUPPLY_RAW)
+        out = backfill_curve_types(conn, FakeRpcCurves({"Fake": raw_std}))
+        self.assertEqual(out["fausses_migrations_reparees"], 1)
+        self.assertEqual(out["standard"], 1)
+        row = conn.execute("SELECT status, curve_type FROM coins WHERE mint='Fake'").fetchone()
+        self.assertEqual(row[0], "active")
+        self.assertEqual(row[1], "standard")
+
+    def test_backfill_ne_touche_pas_une_vraie_migration(self):
+        # courbe clôturée (complete=1) : la migration est réelle, on ne restaure pas
+        conn = sqlite3.connect(":memory:")
+        db.init_db(conn)
+        db.insert_coin(conn, "Real", "R", "R", "C", 1.0)
+        db.mark_migrated(conn, "Real", 2.0)
+        raw_done = make_account(0, 0, 0, 0, bonding.STANDARD_SUPPLY_RAW, complete=1)
+        out = backfill_curve_types(conn, FakeRpcCurves({"Real": raw_done}))
+        self.assertEqual(out["fausses_migrations_reparees"], 0)
+        row = conn.execute("SELECT status FROM coins WHERE mint='Real'").fetchone()
+        self.assertEqual(row[0], "migrated")
+
+
+class FakeRpcPoll:
+    def __init__(self, curves=None, fail_big=False):
+        self.curves = curves or {}
+        self.fail_big = fail_big
+        self.calls = []
+        self.sig_calls = 0
+        self.sig_mints = []
+        self.sig_until = []          # curseur `until` de chaque appel (None = page récente)
+        self.sig_pages = {}          # {mint: {"__recent__"|until: [sigs]}}
+        self.tx_calls = []
+
+    def get_bonding_curves(self, mints):
+        self.calls.append(list(mints))
+        if self.fail_big and len(mints) > 10:
+            raise RuntimeError("429 Too Many Requests")
+        return {m: self.curves.get(m) for m in mints}
+
+    def recent_signatures(self, mint, limit=100, until=None):
+        self.sig_calls += 1
+        self.sig_mints.append(mint)
+        self.sig_until.append(until)
+        pages = self.sig_pages.get(mint, {})
+        return list(pages.get(until if until else "__recent__", []))
+
+    def get_transaction(self, sig):
+        self.tx_calls.append(sig)
+        return None  # pas de tx -> rien d'inséré, mais l'appel est tracé
+
+
+class TestFetchCurvesRobust(unittest.TestCase):
+    def test_batch_en_echec_est_decoupe_en_sous_batchs(self):
+        raw = make_account(1_073_000_000_000_000, 30_000_000_000,
+                           1_000_000_000_000_000, 0, bonding.STANDARD_SUPPLY_RAW)
+        rpc = FakeRpcPoll(curves={f"m{i}": raw for i in range(25)}, fail_big=True)
+        errors = []
+        out, failed = fetch_curves_robust(rpc, [f"m{i}" for i in range(25)], on_error=errors.append)
+        self.assertEqual(len(out), 25)
+        self.assertTrue(all(v is not None for v in out.values()))
+        self.assertEqual(failed, set())  # sous-batchs OK -> aucune erreur restante
+        self.assertTrue(errors)  # le batch de 100 a échoué puis a été découpé
+
+    def test_echec_total_met_none_dans_failed_pas_sans_compte(self):
+        class AlwaysFail:
+            def get_bonding_curves(self, mints):
+                raise RuntimeError("rpc down")
+
+        out, failed = fetch_curves_robust(AlwaysFail(), ["a", "b", "c"])
+        self.assertEqual(out, {})  # rien de conclu
+        self.assertEqual(failed, {"a", "b", "c"})  # erreur RPC, PAS "compte absent"
+
+    def test_batchs_appeles_en_parallele(self):
+        # 5 batchs x 50 ms : en séquentiel = 250 ms, en parallèle ≈ 50-100 ms
+        import time
+        raw = make_account(1_073_000_000_000_000, 30_000_000_000,
+                           793_100_000_000_000, 0, bonding.STANDARD_SUPPLY_RAW)
+
+        class SlowRpc:
+            def get_bonding_curves(self, mints):
+                time.sleep(0.05)
+                return {m: raw for m in mints}
+
+        mints = [f"m{i}" for i in range(500)]  # 5 batchs de 100
+        t0 = time.time()
+        out, failed = fetch_curves_robust(SlowRpc(), mints)
+        elapsed = time.time() - t0
+        self.assertEqual(len(out), 500)
+        self.assertEqual(failed, set())
+        self.assertLess(elapsed, 0.2)  # parallèle : bien sous les 250 ms séquentiels
+
+
+class TestSolPrice(unittest.TestCase):
+    def test_sol_price_en_echec_renvoie_none_et_journalise(self):
+        # sans prix SOL, mcap_usd = None -> aucun franchissement détecté (jamais deviné)
+        conn = sqlite3.connect(":memory:", check_same_thread=False)
+        db.init_db(conn)
+        journal = FakeJournal()
+        import types
+        s = types.SimpleNamespace(paper_only=True, gap_threshold_s=60.0,
+                                  mcap_thresholds_usd=(12000.0,), snapshot_offsets_s=(30.0,),
+                                  stop_file="/tmp/x", telegram_bot_token="", request_timeout_s=5.0,
+                                  allow_unvalidated_alerts=False, post_migration_offsets_s=())
+        col = Collector(s, conn, journal, None, None, FakeDex({}), FakeGeckoDown())
+        self.assertIsNone(col.sol_price_usd())
+        self.assertTrue(any(e.get("type") == "sol_price_error" for e in journal.events))
+
+
+class TestHandleNewToken(unittest.TestCase):
+    def test_mayhem_flag_sets_curve_type_and_uri(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        col.handle_new_token({"mint": "M1", "name": "May", "symbol": "MAY",
+                              "traderPublicKey": "C", "timestamp": 100.0, "pool": "pump",
+                              "is_mayhem_mode": True, "uri": "https://ipfs.io/ipfs/x"})
+        row = conn.execute("SELECT curve_type, social_json FROM coins WHERE mint='M1'").fetchone()
+        self.assertEqual(row[0], "mayhem")
+        self.assertIn("https://ipfs.io/ipfs/x", row[1])
+
+    def test_standard_create_leaves_curve_type_null(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        col.handle_new_token({"mint": "M2", "name": "Std", "symbol": "STD", "pool": "pump",
+                              "is_mayhem_mode": False, "timestamp": 100.0})
+        row = conn.execute("SELECT curve_type FROM coins WHERE mint='M2'").fetchone()
+        self.assertIsNone(row[0])  # la preuve viendra de la courbe (jamais deviné)
+
+    def test_non_pump_pool_counted_and_ignored(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        col.handle_new_token({"mint": "M3", "name": "X", "pool": "raydium", "timestamp": 100.0})
+        col.handle_new_token({"mint": "M4", "name": "Y", "pool": "pump.fun", "timestamp": 101.0})
+        n = conn.execute("SELECT COUNT(*) FROM coins").fetchone()[0]
+        self.assertEqual(n, 0)  # aucun suivi
+        self.assertEqual(db.get_meta(conn, "ignored_non_pump_pools"), "2")
+        self.assertTrue(any(e.get("type") == "ignored_pool" for e in journal.events))
+
+    def test_mayhem_flag_wins_over_curve_proof(self):
+        # coin mayhem (flag WS) dont la courbe passe encore la preuve à la création : mcap reste vide
+        mint = "M5"
+        dex = FakeDex({})
+        col, conn, journal = make_collector(dex)
+        col.handle_new_token({"mint": mint, "name": "May", "pool": "pump",
+                              "is_mayhem_mode": True, "timestamp": 100.0})
+        raw = make_account(1_073_000_000_000_000, 30_000_000_000,
+                           793_100_000_000_000, 0, bonding.STANDARD_SUPPLY_RAW)
+        col.process_coin(mint, 200.0, raw)
+        self.assertEqual(dex.calls, 0)  # pas de fallback DexScreener sans alerte
+        self.assertEqual([e for e in journal.events if e.get("type") == "curve_mcap_fallback_dex"], [])
+        row = conn.execute("SELECT mcap_usd FROM snapshots WHERE mint=?", (mint,)).fetchone()
+        self.assertIsNone(row)
+        ctype = conn.execute("SELECT curve_type FROM coins WHERE mint=?", (mint,)).fetchone()[0]
+        self.assertEqual(ctype, "mayhem")
+
+
+class TestWsTradeLoopFiltrageEtBatch(unittest.TestCase):
+    def test_filtre_les_mints_non_suivis_et_commit_par_lot(self):
+        import pathlib
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        stop = pathlib.Path(tmp.name) / "STOP"
+        col, conn, journal = make_collector(FakeDex({}), stop_file=str(stop))
+        col.pumpportal = FakePortal([
+            {"txType": "buy", "mint": "SUIVI", "signature": "s1", "isBuy": True,
+             "solAmount": 1.0, "traderPublicKey": "T", "timestamp": 5.0},
+            {"txType": "buy", "mint": "INCONNU", "signature": "s2", "isBuy": True,
+             "solAmount": 9.0, "traderPublicKey": "X", "timestamp": 6.0},
+        ])
+        col._tracked_mints = {"SUIVI"}
+
+        async def run():
+            task = asyncio.create_task(col._ws_trade_loop())
+            await asyncio.sleep(0.2)
+            stop.touch()
+            await asyncio.wait_for(task, timeout=5)
+
+        asyncio.run(run())
+        n = conn.execute("SELECT COUNT(*) FROM trades").fetchone()[0]
+        self.assertEqual(n, 1)  # seul le mint suivi est inséré
+        row = conn.execute("SELECT mint FROM trades").fetchone()
+        self.assertEqual(row[0], "SUIVI")
+        # pas de journal par trade, mais un résumé de lot
+        self.assertFalse(any(e.get("type") == "trade" for e in journal.events))
+        self.assertTrue(any(e.get("type") == "ws_trade_batch" for e in journal.events))
+
+
+class TestRss(unittest.TestCase):
+    def test_rss_mb_lit_proc(self):
+        from memebot.collector import _rss_mb
+        rss = _rss_mb()
+        if rss is not None:  # Linux
+            self.assertGreater(rss, 1.0)
+
+
+class TestHandleTrade(unittest.TestCase):
+    def test_ws_trade_event_is_inserted(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        db.insert_coin(conn, "M", "N", "S", "C", 1.0)
+        ok = col.handle_trade({"signature": "sig1", "mint": "M", "txType": "buy", "isBuy": True,
+                               "solAmount": 0.5, "tokenAmount": 1000.0,
+                               "traderPublicKey": "T", "timestamp": 100.0})
+        self.assertTrue(ok)
+        row = conn.execute(
+            "SELECT side, sol_amount, token_amount, trader FROM trades WHERE signature='sig1' AND mint='M'"
+        ).fetchone()
+        self.assertEqual(tuple(row), ("buy", 0.5, 1000.0, "T"))
+        # doublon (même signature) : pas réinséré
+        ok2 = col.handle_trade({"signature": "sig1", "mint": "M", "txType": "buy", "isBuy": True})
+        self.assertFalse(ok2)
+        n = conn.execute("SELECT COUNT(*) FROM trades WHERE signature='sig1'").fetchone()[0]
+        self.assertEqual(n, 1)
+
+
+class FakePortal:
+    def __init__(self, events):
+        self.events = events
+        self.topics_seen = []
+
+    def subscribe(self, topics=("subscribeNewToken", "subscribeMigration")):
+        self.topics_seen.append(tuple(topics))
+
+        async def gen():
+            for e in self.events:
+                yield e
+
+        return gen()
+
+
+class FakePortalZombie:
+    """Flux qui envoie un événement puis reste muet (connexion zombie)."""
+
+    def __init__(self, events):
+        self.events = events
+
+    def subscribe(self, topics=("subscribeNewToken",)):
+        async def gen():
+            for e in self.events:
+                yield e
+            await asyncio.sleep(3600)  # plus rien : simule une connexion ouverte mais muette
+
+        return gen()
+
+
+class TestWsLoops(unittest.TestCase):
+    def _collector_with_stop(self, tmp):
+        import pathlib
+        stop = pathlib.Path(tmp) / "STOP"
+        return make_collector(FakeDex({}), stop_file=str(stop)), stop
+
+    def test_ws_read_timeout_force_reconnexion(self):
+        # flux muet après 1 événement -> ws_read_timeout journalisé -> reconnexion
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        (col, conn, journal), stop = self._collector_with_stop(tmp.name)
+        col.pumpportal = FakePortalZombie([{"txType": "buy", "mint": "M", "signature": "s1", "isBuy": True}])
+        col.WS_READ_TIMEOUT_S = 0.2
+
+        async def run():
+            task = asyncio.create_task(col._ws_trade_loop())
+            await asyncio.sleep(0.6)  # laisse le timeout se déclencher
+            stop.touch()
+            await asyncio.wait_for(task, timeout=5)
+
+        asyncio.run(run())
+        self.assertTrue(any(e.get("type") == "ws_read_timeout" and e.get("stream") == "trades"
+                            for e in journal.events))
+
+    def test_ws_trade_loop_connexion_dediee_et_insertion(self):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        (col, conn, journal), stop = self._collector_with_stop(tmp.name)
+        col.pumpportal = FakePortal([
+            {"txType": "buy", "mint": "M", "signature": "s1", "isBuy": True,
+             "solAmount": 1.0, "traderPublicKey": "T", "timestamp": 5.0},
+            {"txType": "sell", "mint": "M", "signature": "s2", "isBuy": False, "timestamp": 6.0},
+        ])
+        col._tracked_mints = {"M"}
+
+        async def run():
+            task = asyncio.create_task(col._ws_trade_loop())
+            await asyncio.sleep(0.2)
+            stop.touch()
+            await asyncio.wait_for(task, timeout=5)
+
+        asyncio.run(run())
+        self.assertEqual(col.pumpportal.topics_seen, [("subscribeTrade",)])
+        n = conn.execute("SELECT COUNT(*) FROM trades").fetchone()[0]
+        self.assertEqual(n, 2)
+
+    def test_ws_loop_tokens_ne_souscrit_pas_aux_trades(self):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        (col, conn, journal), stop = self._collector_with_stop(tmp.name)
+        col.pumpportal = FakePortal([
+            {"txType": "create", "mint": "M", "name": "C", "symbol": "C", "pool": "pump",
+             "traderPublicKey": "CR", "timestamp": 5.0},
+        ])
+
+        async def run():
+            task = asyncio.create_task(col._ws_loop())
+            await asyncio.sleep(0.2)
+            stop.touch()
+            await asyncio.wait_for(task, timeout=5)
+
+        asyncio.run(run())
+        self.assertEqual(col.pumpportal.topics_seen, [("subscribeNewToken", "subscribeMigration")])
+        n = conn.execute("SELECT COUNT(*) FROM coins").fetchone()[0]
+        self.assertEqual(n, 1)
+
+
+class TestPollActive(unittest.TestCase):
+    def test_poll_active_ne_lance_plus_le_backfill_trades(self):
+        # régression : le backfill trades dans poll_active créait des cycles > 60 s -> faux trous
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = FakeRpcPoll(curves={})
+        for i in range(3):
+            db.insert_coin(conn, f"T{i}", "C", "C", "cr", float(i))
+        for k in range(13):  # plus que l'ancien seuil de 12 cycles
+            asyncio.run(col.poll_active(1000.0 + 5 * k))
+        self.assertEqual(col.rpc.sig_calls, 0)
+
+    def test_trades_loop_sweep_a_part_puis_stop(self):
+        import pathlib
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        stop = pathlib.Path(tmp.name) / "STOP"
+        col, conn, journal = make_collector(FakeDex({}), stop_file=str(stop))
+        import time
+        db.insert_coin(conn, "T1", "C", "C", "cr", time.time() - 60)  # coin "chaud" (créé < 2 h)
+        col.rpc = FakeRpcPoll(curves={})
+        col.TRADE_INTERVAL_S = 0.05
+
+        async def run_once():
+            task = asyncio.create_task(col._trades_loop())
+            await asyncio.sleep(0.12)  # laisse passer une sweep
+            stop.touch()
+            await asyncio.wait_for(task, timeout=5)
+
+        asyncio.run(run_once())
+        self.assertGreaterEqual(col.rpc.sig_calls, 1)  # le backfill tourne hors du cycle de polling
+
+    def test_round_robin_et_migration_si_courbe_disparue(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = FakeRpcPoll(curves={})  # aucune courbe -> comptes absents
+        for i in range(5):
+            db.insert_coin(conn, f"M{i}", "C", "C", "cr", -100000.0 + i)  # vieux coins -> round-robin seul
+        col.CURVE_COINS_PER_CYCLE = 2
+        asyncio.run(col.poll_active(100.0))
+        self.assertEqual(sum(len(c) for c in col.rpc.calls), 2)  # round-robin : 2 coins/cycle
+        for k in range(1, 8):
+            asyncio.run(col.poll_active(100.0 + 5 * k))
+        # après 3 lectures sans compte par coin : marqués migrés (migration manquée par le WS)
+        n = conn.execute("SELECT COUNT(*) FROM coins WHERE status='migrated'").fetchone()[0]
+        self.assertEqual(n, 5)
+        self.assertTrue(any(e.get("type") == "migration_detected_no_curve" for e in journal.events))
+
+    def test_poll_active_priorise_recents_et_proches_du_seuil(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = FakeRpcPoll(curves={})
+        now = 100000.0
+        for i in range(5):
+            db.insert_coin(conn, f"OLD{i}", "C", "C", "cr", now - 10000)  # vieux -> round-robin
+        for i in range(3):
+            db.insert_coin(conn, f"NEW{i}", "C", "C", "cr", now - 60)      # récents -> prioritaires
+        col._last_mcap["OLD0"] = 5000.0  # >= 40 % de 12000 -> prioritaire aussi
+        col.CURVE_COINS_PER_CYCLE = 2
+        asyncio.run(col.poll_active(now))
+        polled = set()
+        for c in col.rpc.calls:
+            polled.update(c)
+        for i in range(3):
+            self.assertIn(f"NEW{i}", polled)  # récents sondés même avec un cap à 2
+        self.assertIn("OLD0", polled)         # proche du seuil sondé aussi
+        self.assertLessEqual(len(polled), 2 + 4)
+
+    def test_priorite_plafonnee_quand_tout_est_recent(self):
+        # au début de la collecte, tous les coins sont "récents" : le set prioritaire doit être
+        # plafonné (sinon le cycle ralentit -> faux trous)
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = FakeRpcPoll(curves={})
+        now = 100000.0
+        for i in range(10):
+            db.insert_coin(conn, f"R{i}", "C", "C", "cr", now - 60 - i)  # tous récents
+        col.CURVE_COINS_PER_CYCLE = 2
+        col.CURVE_PRIORITY_CAP = 3
+        asyncio.run(col.poll_active(now))
+        polled = set()
+        for c in col.rpc.calls:
+            polled.update(c)
+        self.assertLessEqual(len(polled), 3 + 2)  # cap priorité + round-robin
+        # les plus récents d'abord
+        self.assertIn("R0", polled)
+
+    def test_erreur_rpc_ne_provoque_pas_de_fausse_migration(self):
+        # régression : un 429 ne doit PAS être lu comme "courbe disparue = migré"
+        class RpcDown:
+            def get_bonding_curves(self, mints):
+                raise RuntimeError("429 Too Many Requests")
+
+            def recent_signatures(self, mint, limit=100):
+                return []
+
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = RpcDown()
+        for i in range(3):
+            db.insert_coin(conn, f"E{i}", "C", "C", "cr", float(i))
+        for k in range(5):
+            asyncio.run(col.poll_active(100.0 + 5 * k))
+        n = conn.execute("SELECT COUNT(*) FROM coins WHERE status='migrated'").fetchone()[0]
+        self.assertEqual(n, 0)
+        self.assertFalse(any(e.get("type") == "migration_detected_no_curve" for e in journal.events))
+
+    def test_poll_trades_ne_sonde_que_les_coins_chauds(self):
+        # régression 429 : les vieux coins morts (>2 h sans snapshot récent) ne doivent plus
+        # recevoir d'appels getSignatures/getTransaction, qui étaient tous rejetés en 429
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = FakeRpcPoll(curves={})
+        now = 1_000_000.0
+        # vieux coin mort : créé il y a > 2 h ET dernier snapshot il y a > 6 h -> PAS chaud
+        db.insert_coin(conn, "OLD_DEAD", "C", "C", "cr", now - 10000)
+        db.insert_snapshot(conn, mint="OLD_DEAD", ts=now - 30000, trigger="mcap_12000",
+                           mcap_usd=12500.0, price_usd=0.00001, holders=50,
+                           top10_weight=0.2, creator_share=0.03)
+        # vieux coin mais snapshot récent (< 6 h) -> chaud
+        db.insert_coin(conn, "OLD_HOT", "C", "C", "cr", now - 10000)
+        db.insert_snapshot(conn, mint="OLD_HOT", ts=now - 60, trigger="mcap_12000",
+                           mcap_usd=12500.0, price_usd=0.00001, holders=50,
+                           top10_weight=0.2, creator_share=0.03)
+        # coin créé il y a < 2 h -> chaud même sans snapshot
+        db.insert_coin(conn, "NEW", "C", "C", "cr", now - 60)
+        # coin récent mais déjà migré -> jamais sondé
+        db.insert_coin(conn, "MIG", "C", "C", "cr", now - 60)
+        db.mark_migrated(conn, "MIG", now - 10)
+        col._poll_trades(now)
+        self.assertNotIn("OLD_DEAD", col.rpc.sig_mints)
+        self.assertIn("OLD_HOT", col.rpc.sig_mints)
+        self.assertIn("NEW", col.rpc.sig_mints)
+        self.assertNotIn("MIG", col.rpc.sig_mints)
+        self.assertEqual(sorted(col.rpc.sig_mints), ["NEW", "OLD_HOT"])
+
+    def test_poll_trades_freshest_first(self):
+        # avec un seul coin sondé par sweep, c'est le PLUS RÉCENT qui doit passer (tri DESC)
+        import time
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = FakeRpcPoll(curves={})
+        now = time.time()
+        db.insert_coin(conn, "OLD", "C", "C", "cr", now - 10000)
+        db.insert_snapshot(conn, mint="OLD", ts=now - 60, trigger="mcap_12000",
+                           mcap_usd=12500.0, price_usd=0.00001, holders=50,
+                           top10_weight=0.2, creator_share=0.03)  # chaud via snapshot
+        db.insert_coin(conn, "NEW", "C", "C", "cr", now - 60)
+        col.TRADE_COINS_PER_CYCLE = 1
+        col._poll_trades(now)
+        self.assertEqual(col.rpc.sig_mints, ["NEW"])
+
+    def test_poll_trades_walks_back_history_with_until_cursor(self):
+        # régression perte de trades de lancement : même sondé tard, on remonte l'historique (until)
+        import time
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = FakeRpcPoll(curves={})
+        now = time.time()
+        db.insert_coin(conn, "HOT", "C", "C", "cr", now - 60)
+        col.rpc.sig_pages = {"HOT": {
+            "__recent__": ["s4", "s3"],
+            "s3": ["s2", "s1"],
+            "s1": ["s0"],
+        }}
+        col.TRADE_SIG_LIMIT = 2
+        col._poll_trades(now)          # sweep 1 : page récente, curseur posé sur s3
+        col._poll_trades(now + 120)    # sweep 2 : remonte jusqu'à s3 -> s2, s1
+        col._poll_trades(now + 240)    # sweep 3 : remonte jusqu'à s1 -> s0, page partielle -> done
+        col._poll_trades(now + 360)    # sweep 4 : historique épuisé -> plus d'appel until
+        self.assertIn("s3", col.rpc.sig_until)
+        self.assertIn("s1", col.rpc.sig_until)
+        self.assertEqual(col.rpc.sig_until.count(None), 4)  # 4 pages récentes, 2 pages until
+        self.assertEqual(db.get_meta(conn, "tsig_HOT"), "s0")
+        self.assertEqual(db.get_meta(conn, "tsigdone_HOT"), "1")
+        self.assertEqual(sorted(set(col.rpc.tx_calls)), ["s0", "s1", "s2", "s3", "s4"])
+        summary = [e for e in journal.events if e.get("type") == "trade_poll_summary"]
+        self.assertEqual(summary[-2]["walked"], 1)  # sweep 3 remonte jusqu'à s0 (page partielle -> done)
+        self.assertEqual(summary[-1]["walked"], 0)  # sweep 4 : historique épuisé, plus rien à remonter
+
+
+class TestRestartGap(unittest.TestCase):
+    def test_gap_du_redemarrage_enregistre_au_premier_cycle(self):
+        # régression : un arrêt du process (crash/restart) n'était jamais enregistré dans gaps
+        import sqlite3
+        from types import SimpleNamespace
+        from memebot.collector import Collector
+        conn = sqlite3.connect(":memory:", check_same_thread=False)
+        db.init_db(conn)
+        db.insert_coin(conn, "T1", "C", "C", "cr", 900.0)
+        db.insert_snapshot(conn, mint="T1", ts=1000.0, trigger="mcap_12000", mcap_usd=13000.0,
+                           price_usd=1e-6, holders=10, top10_weight=0.2, creator_share=0.05)
+        s = SimpleNamespace(paper_only=True, gap_threshold_s=60.0,
+                            mcap_thresholds_usd=(12000.0,), snapshot_offsets_s=(30.0,),
+                            stop_file="/tmp/memebot-test-stop-inexistant",
+                            telegram_bot_token="", request_timeout_s=5.0,
+                            allow_unvalidated_alerts=False, post_migration_offsets_s=())
+        col = Collector(s, conn, FakeJournal(), None, FakeRpcPoll(curves={}), FakeDex({}), FakeGecko())
+        self.assertEqual(col.gap_detector._last_ts, 1000.0)  # amorcé depuis la base
+        asyncio.run(col.poll_active(1000.0 + 3600.0))  # reprise 1 h après l'arrêt
+        rows = conn.execute("SELECT mint, kind, start_ts, end_ts FROM gaps").fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][0], "T1")
+        self.assertEqual(rows[0][1], "restart_gap")
+        self.assertEqual((rows[0][2], rows[0][3]), (1000.0, 4600.0))
+
+    def test_reprise_rapide_aucun_trou(self):
+        import sqlite3
+        from types import SimpleNamespace
+        from memebot.collector import Collector
+        conn = sqlite3.connect(":memory:", check_same_thread=False)
+        db.init_db(conn)
+        db.insert_coin(conn, "T1", "C", "C", "cr", 900.0)
+        db.insert_snapshot(conn, mint="T1", ts=1000.0, trigger="mcap_12000", mcap_usd=13000.0,
+                           price_usd=1e-6, holders=10, top10_weight=0.2, creator_share=0.05)
+        s = SimpleNamespace(paper_only=True, gap_threshold_s=60.0,
+                            mcap_thresholds_usd=(12000.0,), snapshot_offsets_s=(30.0,),
+                            stop_file="/tmp/memebot-test-stop-inexistant",
+                            telegram_bot_token="", request_timeout_s=5.0,
+                            allow_unvalidated_alerts=False, post_migration_offsets_s=())
+        col = Collector(s, conn, FakeJournal(), None, FakeRpcPoll(curves={}), FakeDex({}), FakeGecko())
+        asyncio.run(col.poll_active(1030.0))  # reprise sous le seuil : pas de trou
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM gaps").fetchone()[0], 0)
+
+
+class TestWsHealthAlert(unittest.TestCase):
+    def test_alert_once_then_recovery(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        sent = []
+        col._notify_owner = sent.append  # remplace l'envoi Telegram
+        col._ws_last_seen = {"tokens": 1000.0, "trades": 1000.0}
+        col._check_ws_health(1000.0 + 120)  # 120 s de silence > seuil 60
+        self.assertEqual(len(sent), 2)  # un message par flux
+        self.assertTrue(any("tokens" in m for m in sent))
+        col._check_ws_health(1000.0 + 130)  # toujours coupé : pas de doublon
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(len([e for e in journal.events if e["type"] == "ws_down_alert"]), 2)
+        col._ws_last_seen = {"tokens": 1130.0, "trades": 1000.0}  # tokens revenu
+        col._check_ws_health(1130.0)
+        self.assertEqual(len(sent), 3)  # message de rétablissement
+        self.assertIn("de nouveau actif", sent[-1])
+        self.assertTrue(any(e["type"] == "ws_recovered" for e in journal.events))
+
+    def test_no_alert_when_no_event_yet_but_process_young(self):
+        # après un /maj, le 1er événement WS peut mettre >60 s à arriver : pas de fausse alerte
+        col, conn, journal = make_collector(FakeDex({}))
+        sent = []
+        col._notify_owner = sent.append
+        col._ws_last_seen = {"tokens": None, "trades": None}
+        col._started_at = 1000.0
+        col._check_ws_health(1000.0 + 100)  # process jeune (< 2x60 s) : on attend
+        self.assertEqual(sent, [])
+        col._check_ws_health(1000.0 + 200)  # process vieux, toujours rien reçu : alerte
+        self.assertEqual(len(sent), 2)
+        self.assertIn("jamais reçu", sent[0])
+
+    def test_api_health_alert_et_recovery(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        sent = []
+        col._notify_owner = sent.append
+        col._started_at = 1000.0
+        col._api_last_ok_ts = 1000.0
+        col._check_api_health(1000.0 + 30)  # OK, sous le seuil (180 s par défaut)
+        self.assertEqual(sent, [])
+        col._check_api_health(1000.0 + 200)  # panne > 180 s -> alerte
+        self.assertEqual(len(sent), 1)
+        self.assertIn("API pump.fun", sent[0])
+        col._check_api_health(1000.0 + 210)  # toujours down : pas de doublon
+        self.assertEqual(len(sent), 1)
+        col._api_last_ok_ts = 1210.0  # l'API répond à nouveau
+        col._check_api_health(1210.0 + 5)  # recovery
+        self.assertEqual(len(sent), 2)
+        self.assertIn("de nouveau disponible", sent[1])
+        self.assertTrue(any(e["type"] == "api_down_alert" for e in journal.events))
+        self.assertTrue(any(e["type"] == "api_recovered" for e in journal.events))
+
+    def test_trades_specific_threshold(self):
+        # WS_ALERT_DOWN_TRADES_S=240 : le flux trades tolère 240 s de silence avant alerte
+        col, conn, journal = make_collector(FakeDex({}))
+        col.s.ws_alert_down_trades_s = 600.0  # ws_alert_down_s=60 dans le namespace de test
+        sent = []
+        col._notify_owner = sent.append
+        col._ws_last_seen = {"tokens": 1000.0, "trades": 1000.0}
+        col._check_ws_health(1000.0 + 200)  # tokens alerte (200>60), trades non (200<600)
+        self.assertEqual(len(sent), 1)
+        self.assertIn("tokens", sent[0])
+        col._check_ws_health(1000.0 + 650)  # trades aussi
+        self.assertEqual(len(sent), 2)
+        self.assertIn("trades", sent[1])
+
+    def test_no_alert_when_healthy(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        sent = []
+        col._notify_owner = sent.append
+        col._ws_last_seen = {"tokens": 1000.0, "trades": 1000.0}
+        col._check_ws_health(1000.0 + 30)  # sous le seuil
+        self.assertEqual(sent, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

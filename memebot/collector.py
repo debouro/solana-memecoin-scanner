@@ -1,0 +1,928 @@
+"""Collecteur : enregistre la vie de chaque nouveau coin pump.fun, sans jamais décider d'acheter.
+
+Arrêt propre : créer un fichier STOP. Une seule instance par machine (verrou).
+"""
+
+import asyncio
+import os
+import time
+from pathlib import Path
+
+from . import alerter, bonding, db, holders, txparse, watch
+from .paper_guard import assert_paper_mode
+from .sources.pumpfun_api import coin_to_event
+from .tracker import CoinTracker, GapDetector
+
+
+class InstanceLock:
+    def __init__(self, path: str):
+        self.path = Path(path)
+
+    def acquire(self) -> bool:
+        if self.path.exists():
+            try:
+                pid = int(self.path.read_text().strip())
+            except ValueError:
+                pid = None
+            alive = False
+            if pid is not None:
+                try:
+                    os.kill(pid, 0)
+                    alive = True
+                except ProcessLookupError:
+                    alive = False
+                except PermissionError:
+                    alive = True
+            if alive:
+                return False
+            self.path.unlink(missing_ok=True)  # verrou périmé (processus mort) : on le remplace
+        try:
+            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.write(fd, str(os.getpid()).encode())
+            os.close(fd)
+            return True
+        except FileExistsError:
+            return False
+
+    def release(self) -> None:
+        try:
+            self.path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def next_backoff(current: float, max_backoff: float = 60.0) -> float:
+    """Backoff exponentiel pour la reconnexion WebSocket."""
+    return min(current * 2, max_backoff)
+
+
+def route_event(event: dict):
+    """Classe un événement PumpPortal : 'migration', 'new_token', 'trade' ou None.
+
+    Un événement de création contient signature + mint + name + txType='create' :
+    il ne faut PAS le confondre avec un trade.
+    """
+    tx_type = str(event.get("txType", "")).lower()
+    if "migrat" in tx_type:
+        return "migration"
+    if tx_type == "create" or (event.get("mint") and event.get("name")):
+        return "new_token"
+    if event.get("signature") and event.get("mint"):
+        return "trade"
+    return None
+
+
+def _rss_mb():
+    """Mémoire RSS du processus en Mo (Linux), None sinon — sonde anti-OOM."""
+    try:
+        with open("/proc/self/status") as fh:
+            for line in fh:
+                if line.startswith("VmRSS"):
+                    return int(line.split()[1]) / 1024.0
+    except OSError:
+        return None
+    return None
+
+
+def fetch_curves_robust(rpc, mints, on_error=None, batch: int = 100, sub: int = 10, max_workers: int = 8):
+    """getMultipleAccounts par batchs de 100, appelés EN PARALLÈLE (moins de latence cumulée,
+    donc des cycles plus courts et moins de risques de dépasser le seuil de trou).
+    Si un batch échoue (429…), on le découpe en sous-batchs de 10.
+    Retourne (out, failed) : out[mint] = bytes | None (None = compte absent),
+    failed = ensemble des mints dont la lecture a ÉCHOUÉ (erreur RPC) — à ne JAMAIS confondre
+    avec un compte absent (sinon fausse migration / faux trou)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    out = {}
+    failed = set()
+    chunks = [mints[i : i + batch] for i in range(0, len(mints), batch)]
+
+    def work(chunk):
+        try:
+            return chunk, rpc.get_bonding_curves(chunk), None
+        except Exception as exc:
+            return chunk, None, exc
+
+    with ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(chunks)) or 1)) as ex:
+        results = list(ex.map(work, chunks))
+    for chunk, data, err in results:
+        if err is None:
+            out.update(data)
+            continue
+        if on_error:
+            on_error(err)
+        for j in range(0, len(chunk), sub):
+            part = chunk[j : j + sub]
+            try:
+                out.update(rpc.get_bonding_curves(part))
+            except Exception as exc2:
+                if on_error:
+                    on_error(exc2)
+                failed.update(part)
+    return out, failed
+
+
+def backfill_curve_types(conn, rpc) -> dict:
+    """Reclasse les coins dont le type de courbe est inconnu (collectés avant la preuve « standard »).
+
+    Les comptes absents (courbe fermée, ex. migré) restent non classés : jamais deviné.
+    """
+    mints = [
+        r[0]
+        for r in conn.execute(
+            "SELECT mint FROM coins WHERE curve_type IS NULL OR curve_type='unknown'"
+        ).fetchall()
+    ]
+    errors = []
+    curves, failed = fetch_curves_robust(rpc, mints, on_error=errors.append)
+    out = {"a_traiter": len(mints), "standard": 0, "mayhem": 0, "unknown": 0,
+           "sans_compte": 0, "erreurs_rpc": len(failed), "fausses_migrations_reparees": 0,
+           "unknown_detail": {"supply_inconnue": 0, "produit_faux": 0, "parse_ko": 0}}
+    for mint in mints:
+        if mint in failed:
+            continue  # erreur RPC : on ne conclut rien
+        raw = curves.get(mint)
+        if raw is None:
+            out["sans_compte"] += 1
+            continue
+        try:
+            bc = bonding.parse_bonding_curve(raw)
+        except ValueError:
+            bc = None
+        if bc is None:
+            ctype = "unknown"
+            out["unknown_detail"]["parse_ko"] += 1
+        else:
+            ctype = bonding.classify_curve(bc)
+            if ctype == "unknown":
+                if bonding.curve_type(bc.token_total_supply) != "standard":
+                    out["unknown_detail"]["supply_inconnue"] += 1
+                else:
+                    out["unknown_detail"]["produit_faux"] += 1
+            if not bc.complete:
+                # courbe présente et non clôturée : si le coin était marqué 'migrated' à cause
+                # d'erreurs RPC, c'était une fausse migration -> on le restaure 'active'
+                row = conn.execute("SELECT status FROM coins WHERE mint=?", (mint,)).fetchone()
+                if row and row[0] == "migrated":
+                    db.unmark_migrated(conn, mint)
+                    out["fausses_migrations_reparees"] += 1
+        db.set_curve_type(conn, mint, ctype)
+        out[ctype] += 1
+    return out
+
+
+class Collector:
+    def __init__(self, settings, conn, journal, pumpportal, rpc, dexscreener, coingecko, pumpfun_api=None):
+        assert_paper_mode(settings)
+        self.s = settings
+        self.conn = conn
+        self.journal = journal
+        self.pumpportal = pumpportal
+        self.rpc = rpc
+        self.dexscreener = dexscreener
+        self.coingecko = coingecko
+        self.pumpfun_api = pumpfun_api  # backfill HTTP des nouveaux coins (panne WS PumpPortal)
+        self.trackers: dict = {}
+        self.gap_detector = GapDetector(settings.gap_threshold_s)
+        last_activity = db.last_activity_ts(conn)
+        if last_activity is not None:
+            # amorce le détecteur : un arrêt/redémarrage du process entre deux runs
+            # sera détecté (et enregistré) au premier cycle, au lieu d'être invisible
+            self.gap_detector.seed(last_activity)
+        self._trade_cycle = 0
+        self._cycle = 0
+        self._curve_cycle = 0
+        self._no_curve: dict = {}
+        self._last_mcap: dict = {}  # dernière mcap connue par coin (pour prioriser le polling)
+        self._tracked_mints: set = set()  # coins suivis (filtre du flux WS trades)
+        self._rss_last = 0.0
+        self._sol_price = None
+        self._sol_price_ts = 0.0
+        self._stop = Path(settings.stop_file)
+        self._ws_last_seen = {"tokens": None, "trades": None}  # None = aucun événement reçu pour l'instant
+        self._started_at = time.time()
+        self._ws_alerted = set()  # flux déjà signalé coupé (évite le spam)
+        self._api_last_ok_ts = None  # dernière réponse JSON valide de l'API pump.fun
+        self._api_alerted = False
+
+    def sol_price_usd(self):
+        now = time.time()
+        if self._sol_price is None or now - self._sol_price_ts > 60:
+            try:
+                self._sol_price = self.coingecko.sol_price_usd()
+                self._sol_price_ts = now
+            except Exception as exc:
+                # sans prix SOL, aucune mcap USD n'est calculable -> aucun franchissement détecté
+                self._sol_price = None
+                self._sol_price_ts = now
+                self.journal.append({"type": "sol_price_error", "error": str(exc), "ts": now})
+        return self._sol_price
+
+    def _tracker(self, mint) -> CoinTracker:
+        if mint not in self.trackers:
+            self.trackers[mint] = CoinTracker(
+                self.s.mcap_thresholds_usd, self.s.snapshot_offsets_s, self.s.mcap_thresholds_usd[0]
+            )
+        return self.trackers[mint]
+
+    def handle_new_token(self, event: dict) -> None:
+        mint = event.get("mint")
+        if not mint:
+            return
+        pool = event.get("pool")
+        if pool and pool != "pump":
+            # pools non « pump » : comptés et ignorés, jamais suivis
+            n = int(db.get_meta(self.conn, "ignored_non_pump_pools") or 0) + 1
+            db.set_meta(self.conn, "ignored_non_pump_pools", n)
+            self.journal.append({"type": "ignored_pool", "mint": mint, "pool": pool,
+                                 "ts": event.get("timestamp") or time.time()})
+            return
+        curve_type = "mayhem" if event.get("is_mayhem_mode") else None  # flag WS : réserve de SOL déplacée par un agent
+        uri = event.get("uri") or event.get("metadataUri")
+        db.insert_coin(
+            self.conn,
+            mint,
+            event.get("name"),
+            event.get("symbol"),
+            event.get("traderPublicKey"),
+            event.get("timestamp") or time.time(),
+            curve_type=curve_type,
+            social={"uri": uri} if uri else None,
+        )
+        if curve_type:
+            db.set_curve_type(self.conn, mint, curve_type)  # prioritaire sur la preuve courbe
+        self.journal.append({"type": "new_token", "mint": mint, "event": event})
+
+    def handle_trade(self, event: dict, journal: bool = True) -> bool:
+        mint = event.get("mint")
+        signature = event.get("signature")
+        if not mint or not signature:
+            return False
+        inserted = db.insert_trade(
+            self.conn,
+            signature=signature,
+            mint=mint,
+            ts=event.get("timestamp") or time.time(),
+            side="buy" if event.get("isBuy") else "sell",
+            sol_amount=event.get("solAmount"),
+            token_amount=event.get("tokenAmount"),
+            trader=event.get("traderPublicKey"),
+            commit=False,  # commit groupé par _flush_trades (borne la pression disque/mémoire)
+        )
+        if inserted and journal:
+            self.journal.append({"type": "trade", "mint": mint, "event": event})
+        return inserted
+
+    def _flush_trades(self, events) -> int:
+        """Insère un lot de trades WS en UNE transaction (1 seul commit) et journalise le lot."""
+        n = 0
+        for ev in events:
+            if self.handle_trade(ev, journal=False):
+                n += 1
+        self.conn.commit()
+        if n:
+            self.journal.append({"type": "ws_trade_batch", "events": len(events),
+                                 "inserted": n, "ts": time.time()})
+        return n
+
+    def handle_migration(self, event: dict) -> None:
+        mint = event.get("mint")
+        if not mint:
+            return
+        db.mark_migrated(self.conn, mint, event.get("timestamp") or time.time())
+        self.journal.append({"type": "migration", "mint": mint, "event": event})
+
+    def process_coin(self, mint: str, ts: float, raw, dex_fallback: bool = False) -> None:
+        """Traite un coin à partir de ses données brutes (déjà fetchées en batch)."""
+        if raw is None:
+            # compte bonding curve absent (coin migré ou hors pump.fun) : repli DexScreener
+            if not dex_fallback:
+                return
+            pair = self.dexscreener.token_prices([mint]).get(mint)
+            if not pair:
+                return
+            mcap_usd = pair.get("marketCap")
+            mcap_usd = float(mcap_usd) if mcap_usd is not None else None
+            if mcap_usd is not None:
+                for alert_id in watch.fire_due(self.conn, mint, mcap_usd, ts, self._watch_sender()):
+                    self.journal.append({"type": "watch_alert_fired", "mint": mint,
+                                         "alert_id": alert_id, "mcap_usd": mcap_usd, "ts": ts})
+            return
+        try:
+            bc = bonding.parse_bonding_curve(raw)
+        except ValueError:
+            return
+        db.set_curve_type(self.conn, mint, bonding.classify_curve(bc))
+        if bc.complete:
+            # coin migré : le mcap calculé depuis la courbe est faussé -> DexScreener pour les alertes
+            db.mark_migrated(self.conn, mint, ts)
+            if dex_fallback:  # uniquement si une alerte /alerte active vise ce mint (sinon appel inutile)
+                pair = self.dexscreener.token_prices([mint]).get(mint)
+                mcap_dex = float(pair["marketCap"]) if pair and pair.get("marketCap") is not None else None
+                if mcap_dex is not None:
+                    for alert_id in watch.fire_due(self.conn, mint, mcap_dex, ts, self._watch_sender()):
+                        self.journal.append({"type": "watch_alert_fired", "mint": mint,
+                                             "alert_id": alert_id, "mcap_usd": mcap_dex, "ts": ts})
+            return
+        row = self.conn.execute("SELECT curve_type FROM coins WHERE mint=?", (mint,)).fetchone()
+        mayhem = bool(row and row[0] == "mayhem")  # flag WS : mcap courbe non fiable, jamais devinée
+        if mayhem:
+            mcap_sol = mcap_usd = price_usd = curve_progress = None
+        else:
+            mcap_sol, mcap_usd = bonding.market_cap(bc, self.sol_price_usd())
+            price_usd = bonding.price_usd_per_token(bc, self.sol_price_usd())
+            curve_progress = None
+            if bonding.is_standard_curve(bc):
+                curve_progress = (
+                    (bonding.STANDARD_VIRTUAL_TOKEN_RESERVES_0 - bc.virtual_token_reserves)
+                    / bonding.STANDARD_VIRTUAL_TOKEN_RESERVES_0
+                )
+        if mcap_usd is None and dex_fallback:
+            # courbe non standard prouvée : repli DexScreener, mais seulement pour les mints
+            # avec alerte /alerte active (évite un appel DexScreener par coin à chaque cycle)
+            pair = self.dexscreener.token_prices([mint]).get(mint)
+            if pair and pair.get("marketCap") is not None:
+                mcap_usd = float(pair["marketCap"])
+                self.journal.append({"type": "curve_mcap_fallback_dex", "mint": mint,
+                                     "mcap_usd": mcap_usd, "ts": ts})
+        self._last_mcap[mint] = mcap_usd  # pour prioriser le prochain polling (seuils proches)
+        triggers = self._tracker(mint).update(ts, mcap_usd)
+        creator_row = self.conn.execute("SELECT creator FROM coins WHERE mint=?", (mint,)).fetchone()
+        creator = creator_row[0] if creator_row else None
+        for trigger in triggers:
+            trows = self.conn.execute(
+                "SELECT trader, side, token_amount FROM trades WHERE mint=? AND ts<=?",
+                (mint, trigger.at_ts),
+            ).fetchall()
+            hstats = holders.compute_holder_stats(
+                [{"trader": r[0], "side": r[1], "token_amount": r[2]} for r in trows],
+                creator=creator,
+            )
+            db.insert_snapshot(
+                self.conn,
+                mint=mint,
+                ts=trigger.at_ts,
+                trigger=trigger.label,
+                mcap_usd=mcap_usd,
+                price_usd=price_usd,
+                holders=hstats["holders"],
+                top10_weight=hstats["top10_weight"],
+                creator_share=hstats["creator_share"],
+                curve_progress=curve_progress,
+            )
+            self.journal.append({"type": "snapshot", "mint": mint, "trigger": trigger.label,
+                                 "mcap_usd": mcap_usd, "price_usd": price_usd, "ts": trigger.at_ts})
+        decision_label = f"mcap_{int(self.s.mcap_thresholds_usd[0])}"
+        if any(t.label == decision_label for t in triggers):
+            self._maybe_alert(mint, ts, mcap_usd, triggers)
+        if mcap_usd is not None:
+            for alert_id in watch.fire_due(self.conn, mint, mcap_usd, ts, self._watch_sender()):
+                self.journal.append({"type": "watch_alert_fired", "mint": mint,
+                                     "alert_id": alert_id, "mcap_usd": mcap_usd, "ts": ts})
+    def _notify_owner(self, text: str) -> None:
+        token = self.s.telegram_bot_token
+        owner = db.get_meta(self.conn, "owner_chat_id")
+        if not token or not owner:
+            return
+        from .notify import send_telegram_message
+        send_telegram_message(token, int(owner), text, timeout=self.s.request_timeout_s)
+
+    def _check_ws_health(self, ts: float) -> None:
+        """Alerte Telegram (une seule par épisode) si un flux WS est muet depuis
+        plus de ws_alert_down_s, et message de rétablissement quand il revient."""
+        base_down_s = getattr(self.s, "ws_alert_down_s", 180.0)
+        for stream, last in self._ws_last_seen.items():
+            down_s = getattr(self.s, "ws_alert_down_trades_s", base_down_s) if stream == "trades" else base_down_s
+            if last is None:
+                # pas encore de premier événement : on n'alerte que si le process tourne
+                # depuis plus de 2x le seuil (démarrage lent du WS après un /maj)
+                if ts - self._started_at < 2 * down_s:
+                    continue
+                silent = ts - self._started_at
+                last_txt = "jamais reçu"
+            else:
+                silent = ts - last
+                last_txt = time.strftime("%H:%M:%S", time.localtime(last))
+            if silent > down_s and stream not in self._ws_alerted:
+                self._ws_alerted.add(stream)
+                self._notify_owner(
+                    f"⚠️ Flux WS « {stream} » coupé depuis {int(silent)} s "
+                    f"(dernier événement {last_txt})."
+                )
+                self.journal.append({"type": "ws_down_alert", "stream": stream,
+                                     "silent_s": int(silent), "ts": ts})
+            elif silent <= down_s and stream in self._ws_alerted:
+                self._ws_alerted.discard(stream)
+                self._notify_owner(f"✅ Flux WS « {stream} » de nouveau actif.")
+                self.journal.append({"type": "ws_recovered", "stream": stream, "ts": ts})
+
+    def _check_api_health(self, ts: float) -> None:
+        """Alerte Telegram si l'API pump.fun (backfill) ne répond plus depuis > api_alert_down_s,
+        et message de rétablissement quand elle répond à nouveau (une fois par épisode)."""
+        down_s = getattr(self.s, "api_alert_down_s", 180.0)
+        last = self._api_last_ok_ts
+        if last is None:
+            if ts - self._started_at < 2 * down_s:
+                return  # démarrage : on attend avant de crier au loup
+            silent = ts - self._started_at
+        else:
+            silent = ts - last
+        if silent > down_s and not self._api_alerted:
+            self._api_alerted = True
+            self._notify_owner(
+                f"⚠️ API pump.fun (backfill) indisponible depuis {int(silent)} s — "
+                "si le WS PumpPortal coupe en même temps, les créations ne seront plus rattrapées."
+            )
+            self.journal.append({"type": "api_down_alert", "silent_s": int(silent), "ts": ts})
+        elif silent <= down_s and self._api_alerted:
+            self._api_alerted = False
+            self._notify_owner("✅ API pump.fun (backfill) de nouveau disponible.")
+            self.journal.append({"type": "api_recovered", "ts": ts})
+
+    def _watch_sender(self):
+        def send(chat_id, text_html, buttons):
+            token = self.s.telegram_bot_token
+            if not token:
+                return
+            from .notify import send_telegram_message
+            send_telegram_message(token, int(chat_id), text_html, buttons, timeout=self.s.request_timeout_s)
+        return send
+
+    def _alert_sender(self):
+        def send(mint, text_html, buttons):
+            token = self.s.telegram_bot_token
+            owner = db.get_meta(self.conn, "owner_chat_id")
+            if not token or not owner:
+                return
+            from .notify import send_telegram_message
+            send_telegram_message(token, int(owner), text_html, buttons, timeout=self.s.request_timeout_s)
+        return send
+
+    def _maybe_alert(self, mint, ts, mcap_usd, triggers) -> None:
+        row = self.conn.execute(
+            "SELECT name, symbol, created_at FROM coins WHERE mint=?", (mint,)
+        ).fetchone()
+        snaps = self.conn.execute(
+            "SELECT mcap_usd, holders, top10_weight, creator_share, ts FROM snapshots "
+            "WHERE mint=? ORDER BY ts DESC LIMIT 2",
+            (mint,),
+        ).fetchall()
+        bundles = self.conn.execute(
+            "SELECT COUNT(*) FROM trades WHERE mint=? AND is_bundle=1", (mint,)
+        ).fetchone()[0]
+        velocity_usd_min = None
+        if len(snaps) == 2 and snaps[0][0] is not None and snaps[1][0] is not None:
+            dt_min = (snaps[0][4] - snaps[1][4]) / 60.0
+            if dt_min > 0:
+                velocity_usd_min = (snaps[0][0] - snaps[1][0]) / dt_min
+        last = snaps[0] if snaps else (None, None, None, None, None)
+        threshold = self.s.mcap_thresholds_usd[0]
+        info = {
+            "name": row[0] if row else None,
+            "symbol": row[1] if row else None,
+            "created_at": row[2] if row else None,
+            "age_s": (ts - row[2]) if row and row[2] else None,
+            "now": ts,
+            "mcap_usd": mcap_usd,
+            "entry_x": (mcap_usd / threshold) if (mcap_usd and threshold) else None,
+            "trigger": next((t.label for t in triggers), None),
+            "t0_offset_s": 30,
+            "volume_usd": None,
+            "signal": "RALLY",
+            "profile": "Rally",
+            "zone_mcap_usd": threshold,
+            "velocity_usd_min": velocity_usd_min,
+            "holders": last[1],
+            "top10_pct": (last[2] * 100) if last[2] is not None else None,
+            "creator_share_pct": (last[3] * 100) if last[3] is not None else None,
+            "bundles_count": bundles,
+        }
+        status = alerter.maybe_alert(self.conn, self.s, mint, info, self._alert_sender())
+        self.journal.append({
+            "type": "alert_sent" if status else "alert_locked",
+            "mint": mint,
+            "status": status,
+            "ts": ts,
+        })
+
+    def poll_post_migration(self, ts: float) -> None:
+        rows = self.conn.execute(
+            "SELECT mint, migrated_at FROM coins WHERE status='migrated' AND migrated_at IS NOT NULL"
+        ).fetchall()
+        due = []
+        for mint, migrated_at in rows:
+            for off in self.s.post_migration_offsets_s:
+                label = f"+{int(off)}s"
+                done = self.conn.execute(
+                    "SELECT 1 FROM post_migration_prices WHERE mint=? AND offset_label=?", (mint, label)
+                ).fetchone()
+                if not done and ts >= migrated_at + off:
+                    due.append((mint, label, ts))
+        for mint, label, at_ts in due:
+            pairs = self.dexscreener.token_prices([mint])
+            pair = pairs.get(mint)
+            if not pair:
+                continue
+            db.insert_post_migration_price(
+                self.conn,
+                mint=mint,
+                ts=at_ts,
+                offset_label=label,
+                price_usd=pair.get("priceUsd"),
+                liquidity_usd=pair.get("liquidity", {}).get("usd") if pair.get("liquidity") else None,
+                volume_usd=pair.get("volume", {}).get("h24") if pair.get("volume") else None,
+            )
+            self.journal.append({"type": "post_migration_price", "mint": mint, "offset": label,
+                                 "price_usd": pair.get("priceUsd"), "ts": at_ts})
+
+    CURVE_COINS_PER_CYCLE = 250  # round-robin : un cycle doit rester sous gap_threshold_s (60 s)
+    CURVE_PRIORITY_CAP = 200     # plafond des coins prioritaires (jeunes < 2 h / proches du seuil) par cycle
+
+    async def poll_active(self, ts: float) -> None:
+        self._check_ws_health(ts)
+        gap = self.gap_detector.mark(ts)
+        if gap is not None:
+            kind = "restart_gap" if self._cycle == 0 else "poll_gap"
+            for (mint,) in self.conn.execute("SELECT mint FROM coins WHERE status='active'").fetchall():
+                db.add_gap(self.conn, mint=mint, start_ts=gap[0], end_ts=gap[1], kind=kind)
+            self.journal.append({"type": "gap", "start": gap[0], "end": gap[1], "ts": ts})
+        tracked_rows = self.conn.execute(
+            "SELECT mint, created_at FROM coins WHERE status='active' ORDER BY created_at"
+        ).fetchall()
+        tracked = [r[0] for r in tracked_rows]
+        tracked_set = set(tracked)
+        watch_only = [
+            r[0] for r in self.conn.execute(
+                "SELECT DISTINCT mint FROM watch_alerts WHERE active=1 AND fired_at IS NULL"
+            ).fetchall()
+            if r[0] not in tracked_set
+        ]
+        # priorité aux coins qui peuvent franchir un seuil bientôt : créés récemment (< 2 h)
+        # ou déjà proches du premier seuil (dernière mcap >= 40 % du seuil) ; le reste en round-robin.
+        # Avec un RPC lent, c'est ça qui garantit de ne pas rater les franchissements de 12k$.
+        first_threshold = min(self.s.mcap_thresholds_usd) if self.s.mcap_thresholds_usd else 12000.0
+        created_map = dict(tracked_rows)
+        near = {m for m in tracked if (self._last_mcap.get(m) or 0.0) >= 0.4 * first_threshold}
+        # jeunes d'abord, plafonnés : sinon au début tout est "récent" et le cycle ralentit (>60 s -> faux trous)
+        recent = sorted(
+            (m for m, c in tracked_rows if c and c >= ts - 7200),
+            key=lambda m: created_map[m],
+            reverse=True,
+        )
+        priority = near | set(recent[: self.CURVE_PRIORITY_CAP])
+        # round-robin sur le reste : avec des milliers de coins actifs, tout relire à chaque cycle
+        # fait dépasser 60 s -> faux trous à chaque cycle
+        start = self._curve_cycle % len(tracked) if tracked else 0
+        self._curve_cycle += 1
+        subset = (tracked[start:] + tracked[:start])[: self.CURVE_COINS_PER_CYCLE]
+        watch_set = set(watch_only)
+        self._tracked_mints = set(tracked) | watch_set
+        mints = sorted(priority | set(subset) | watch_set)
+        rss = _rss_mb()
+        if rss and ts - self._rss_last > 60:
+            self._rss_last = ts
+            self.journal.append({"type": "rss_mb", "mb": round(rss, 1), "ts": ts})
+        curves, failed = fetch_curves_robust(
+            self.rpc, mints,
+            on_error=lambda exc: self.journal.append({"type": "rpc_batch_error", "error": str(exc), "ts": ts}),
+        )
+        for mint in mints:
+            if mint in failed:
+                continue  # erreur RPC : on ne conclut RIEN (pas de fausse migration, pas de traitement)
+            raw = curves.get(mint)
+            if raw is None and mint in tracked_set:
+                # courbe disparue de façon persistante = migration manquée par le flux WS
+                n = self._no_curve.get(mint, 0) + 1
+                self._no_curve[mint] = n
+                if n >= 3:
+                    db.mark_migrated(self.conn, mint, ts)
+                    self.journal.append({"type": "migration_detected_no_curve", "mint": mint, "ts": ts})
+            else:
+                self._no_curve.pop(mint, None)
+            try:
+                self.process_coin(mint, ts, raw, dex_fallback=mint in watch_set)
+            except Exception as exc:  # un coin en erreur ne bloque pas les autres
+                self.journal.append({"type": "poll_error", "mint": mint, "error": str(exc), "ts": ts})
+        try:
+            self.poll_post_migration(ts)
+        except Exception as exc:
+            self.journal.append({"type": "post_migration_error", "error": str(exc), "ts": ts})
+        self._cycle += 1
+
+    def backfill_new_tokens(self, ts: float) -> int:
+        """Backfill HTTP des nouveaux coins via l'API frontend de pump.fun (fenêtre glissante).
+
+        Rattrape les créations manquées quand le flux WS PumpPortal est down (HTTP 502) :
+        on page les derniers coins créés jusqu'à sortir de la fenêtre, on insère uniquement
+        ceux inconnus de la base (INSERT OR IGNORE -> idempotent, pas de doublon avec le WS).
+        """
+        if self.pumpfun_api is None or not getattr(self.s, "new_token_backfill_enabled", True):
+            return 0
+        window = getattr(self.s, "new_token_backfill_window_s", 7200.0)
+        limit = getattr(self.s, "new_token_backfill_limit", 100)
+        max_pages = getattr(self.s, "new_token_backfill_max_pages", 10)
+        n = 0
+        for page in range(max_pages):
+            coins = self.pumpfun_api.latest_coins(limit=limit, offset=page * limit)
+            if not coins:
+                break
+            events = [coin_to_event(c) for c in coins]
+            for ev in events:
+                if not ev["mint"] or ev["timestamp"] < ts - window:
+                    continue  # hors fenêtre : jamais inséré en masse
+                if self.conn.execute("SELECT 1 FROM coins WHERE mint=?", (ev["mint"],)).fetchone():
+                    continue  # déjà connu (WS ou backfill précédent)
+                self.handle_new_token(ev)
+                n += 1
+            if min(e["timestamp"] for e in events) < ts - window:
+                break  # tri DESC : les pages suivantes seront encore plus vieilles
+        # Filet de secours : tokens boostés DexScreener (l'API pump.fun peut bloquer une IP datacenter
+        # en 530/502). created_at = 1ère observation (pas de timestamp dispo) -> point de décision tardif mais honnête.
+        if getattr(self.s, "new_token_backfill_boosts", True) and self.dexscreener is not None:
+            try:
+                boosts = self.dexscreener.latest_boosted_mints(
+                    limit=getattr(self.s, "new_token_backfill_boosts_limit", 25)
+                )
+            except Exception as exc:
+                self.journal.append({"type": "backfill_boosts_error", "error": str(exc), "ts": ts})
+                boosts = []
+            for b in boosts:
+                mint = b.get("mint")
+                if not mint:
+                    continue
+                if self.conn.execute("SELECT 1 FROM coins WHERE mint=?", (mint,)).fetchone():
+                    continue
+                self.handle_new_token({
+                    "mint": mint, "name": b.get("name"), "symbol": b.get("symbol"),
+                    "traderPublicKey": None, "timestamp": ts, "pool": "pump",
+                    "source": "dexscreener_boosts",
+                })
+                n += 1
+        if n:
+            self.journal.append({"type": "backfill_new_tokens", "inserted": n, "ts": ts})
+        return n
+
+    async def _backfill_loop(self) -> None:
+        """Backfill HTTP des nouveaux coins en tâche à part : ne bloque JAMAIS le cycle de polling."""
+        interval = getattr(self.s, "new_token_backfill_interval_s", 60.0)
+        while not self._stop.exists():
+            await asyncio.sleep(interval)
+            if self._stop.exists():
+                break
+            try:
+                await asyncio.to_thread(self.backfill_new_tokens, time.time())
+                self._api_last_ok_ts = time.time()  # l'API a répondu (JSON valide)
+            except Exception as exc:  # API down : on journalise, on réessaiera au prochain cycle
+                self.journal.append({"type": "backfill_error", "error": str(exc), "ts": time.time()})
+            self._check_api_health(time.time())
+
+    TRADE_COINS_PER_CYCLE = 50
+    TRADE_SIG_LIMIT = 8
+    TRADE_TX_PER_COIN = 2
+    TRADE_INTERVAL_S = 120.0  # backfill trades en tâche à part : ne bloque JAMAIS le cycle de polling
+
+    async def _trades_loop(self) -> None:
+        """Backfill des trades on-chain en tâche séparée (le flux WS couvre le live).
+
+        Ne doit pas tourner dans poll_active : une sweep RPC lente (>60 s) créerait un faux trou.
+        """
+        while not self._stop.exists():
+            await asyncio.sleep(self.TRADE_INTERVAL_S)
+            if self._stop.exists():
+                break
+            try:
+                await asyncio.to_thread(self._poll_trades, time.time())
+            except Exception as exc:
+                self.journal.append({"type": "trade_loop_error", "error": str(exc), "ts": time.time()})
+
+    def _ingest_sigs(self, mint, creator, sigs, ts, budget) -> int:
+        """Télécharge et insère les trades des signatures `sigs` (max `budget` getTransaction)."""
+        inserted = 0
+        for sig in sigs[:budget]:
+            try:
+                tx = self.rpc.get_transaction(sig)
+            except Exception as exc:
+                self.journal.append({"type": "trade_tx_error", "mint": mint, "sig": sig,
+                                     "error": str(exc), "ts": ts})
+                continue
+            if not tx:
+                continue
+            try:
+                trades = txparse.parse_trade_tx(tx)
+            except Exception as exc:  # une tx mal formée ne bloque pas la boucle
+                self.journal.append({"type": "trade_parse_error", "mint": mint, "sig": sig,
+                                     "error": str(exc), "ts": ts})
+                continue
+            for t in trades:
+                if db.insert_trade(
+                    self.conn, signature=sig, mint=mint, ts=tx.get("blockTime") or ts,
+                    side=t["side"], sol_amount=t["sol_amount"], token_amount=t["token_amount"],
+                    trader=t["trader"], is_creator=int(t["trader"] == creator),
+                    is_bundle=int(t["is_bundle"]), commit=False,  # 1 commit par sweep
+                ):
+                    inserted += 1
+        return inserted
+
+    def _poll_trades(self, ts: float) -> None:
+        """Lecture des trades on-chain, UNIQUEMENT sur les coins « chauds » (créés < 2 h ou avec un
+        instantané < 6 h), LES PLUS RÉCENTS D'ABORD : les vieux coins morts ne produiront plus
+        d'appels getTransaction (429).
+
+        Curseur de marche arrière (`until`, stocké en meta tsig_<mint>) : même si un coin n'est
+        sondé que tardivement (round-robin), on remonte son historique signature par signature ->
+        aucun trade de lancement n'est perdu (le flux WS trades peut être down)."""
+        rows = self.conn.execute(
+            "SELECT mint, creator FROM coins WHERE status='active' AND ("
+            "  created_at > ?"
+            "  OR mint IN (SELECT DISTINCT mint FROM snapshots WHERE ts > ?)"
+            ") ORDER BY created_at DESC",
+            (ts - 7200, ts - 21600),
+        ).fetchall()
+        if not rows:
+            return
+        start = self._trade_cycle % len(rows)
+        self._trade_cycle += 1
+        subset = (rows[start:] + rows[:start])[: self.TRADE_COINS_PER_CYCLE]
+        total_sigs = total_new = total_inserted = total_walked = 0
+        for mint, creator in subset:
+            try:
+                sigs = self.rpc.recent_signatures(mint, limit=self.TRADE_SIG_LIMIT)
+            except Exception as exc:
+                self.journal.append({"type": "trade_poll_error", "mint": mint, "error": str(exc), "ts": ts})
+                continue
+            total_sigs += len(sigs)
+            new_sigs = [
+                s for s in sigs
+                if not self.conn.execute(
+                    "SELECT 1 FROM trades WHERE signature=? AND mint=?", (s, mint)
+                ).fetchone()
+            ]
+            total_new += len(new_sigs)
+            total_inserted += self._ingest_sigs(mint, creator, new_sigs, ts, self.TRADE_TX_PER_COIN)
+            if not sigs:
+                continue
+            # curseur de marche arrière dans l'historique du coin
+            cursor = db.get_meta(self.conn, f"tsig_{mint}")
+            if cursor is None:
+                db.set_meta(self.conn, f"tsig_{mint}", sigs[-1])  # signature la plus vieille du page récent
+                if len(sigs) < self.TRADE_SIG_LIMIT:
+                    db.set_meta(self.conn, f"tsigdone_{mint}", "1")  # historique déjà complet
+                continue
+            if db.get_meta(self.conn, f"tsigdone_{mint}"):
+                continue  # début d'historique atteint, plus rien à remonter
+            try:
+                older = self.rpc.recent_signatures(mint, limit=self.TRADE_SIG_LIMIT, until=cursor)
+            except Exception as exc:
+                self.journal.append({"type": "trade_poll_error", "mint": mint, "until": cursor,
+                                     "error": str(exc), "ts": ts})
+                continue
+            total_sigs += len(older)
+            total_walked += len(older)
+            new_older = [
+                s for s in older
+                if not self.conn.execute(
+                    "SELECT 1 FROM trades WHERE signature=? AND mint=?", (s, mint)
+                ).fetchone()
+            ]
+            total_new += len(new_older)
+            total_inserted += self._ingest_sigs(mint, creator, new_older, ts, self.TRADE_TX_PER_COIN)
+            if older:
+                db.set_meta(self.conn, f"tsig_{mint}", older[-1])
+                if len(older) < self.TRADE_SIG_LIMIT:
+                    db.set_meta(self.conn, f"tsigdone_{mint}", "1")
+        self.conn.commit()
+        self.journal.append({"type": "trade_poll_summary", "coins": len(subset), "sigs": total_sigs,
+                             "new": total_new, "inserted": total_inserted, "walked": total_walked,
+                             "ts": ts})
+
+    WS_READ_TIMEOUT_S = 180.0  # aucun événement pendant ce délai = connexion zombie -> on force la reconnexion
+
+    async def _with_read_timeout(self, agen, timeout_s: float):
+        """Itère les événements du flux ; lève TimeoutError si aucun événement pendant
+        timeout_s (connexion ouverte mais muette), ce qui force la reconnexion."""
+        it = agen.__aiter__()
+        while True:
+            try:
+                yield await asyncio.wait_for(it.__anext__(), timeout_s)
+            except StopAsyncIteration:
+                return
+
+    async def _ws_loop(self) -> None:
+        """Flux créations + migrations. Le flux trades a sa propre connexion (_ws_trade_loop)."""
+        backoff = 1.0
+        n_events = 0
+        last_stats = time.time()
+        while not self._stop.exists():
+            try:
+                async for event in self._with_read_timeout(
+                    self.pumpportal.subscribe(topics=("subscribeNewToken", "subscribeMigration")),
+                    self.WS_READ_TIMEOUT_S,
+                ):
+                    if self._stop.exists():
+                        break
+                    n_events += 1
+                    self._ws_last_seen["tokens"] = time.time()
+                    kind = route_event(event)
+                    if kind == "migration":
+                        self.handle_migration(event)
+                    elif kind == "trade":
+                        self.handle_trade(event)
+                    elif kind == "new_token":
+                        self.handle_new_token(event)
+                    now = time.time()
+                    if now - last_stats >= 60:
+                        self.journal.append({"type": "ws_stats", "stream": "tokens", "events": n_events, "ts": now})
+                        n_events = 0
+                        last_stats = now
+                backoff = 1.0  # flux terminé proprement : on reconnecte tout de suite
+                await asyncio.sleep(1.0)
+            except asyncio.TimeoutError:  # connexion zombie (ouverte mais muette) : reconnexion forcée
+                self.journal.append({"type": "ws_read_timeout", "stream": "tokens", "ts": time.time()})
+                await asyncio.sleep(backoff)
+                backoff = next_backoff(backoff)
+            except Exception as exc:  # connexion tombée : on note le trou et on reconnecte
+                self.journal.append({
+                    "type": "ws_error",
+                    "stream": "tokens",
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "ts": time.time(),
+                })
+                await asyncio.sleep(backoff)
+                backoff = next_backoff(backoff)
+
+    async def _ws_trade_loop(self) -> None:
+        """Flux trades sur une connexion dédiée : volume élevé, ne doit pas faire tomber le flux tokens.
+
+        Bornes mémoire : on ne garde que les trades des coins suivis (filtrés), et les inserts
+        sont groupés par lots de 100 (1 commit par lot au lieu d'un commit par trade)."""
+        backoff = 1.0
+        n_events = n_trades = 0
+        last_stats = time.time()
+        pending = []
+        while not self._stop.exists():
+            try:
+                async for event in self._with_read_timeout(
+                    self.pumpportal.subscribe(topics=("subscribeTrade",)),
+                    self.WS_READ_TIMEOUT_S,
+                ):
+                    if self._stop.exists():
+                        break
+                    n_events += 1
+                    self._ws_last_seen["trades"] = time.time()
+                    # stats AVANT le filtre des coins suivis : ws_stats mesure la vie du flux, pas le volume utile
+                    now = time.time()
+                    if now - last_stats >= 60:
+                        self.journal.append({"type": "ws_stats", "stream": "trades",
+                                             "events": n_events, "inserted": n_trades, "ts": now})
+                        n_events = n_trades = 0
+                        last_stats = now
+                    mint = event.get("mint")
+                    if mint not in self._tracked_mints:
+                        continue  # coin non suivi : on ignore (sinon le flux global ferait exploser la mémoire)
+                    if route_event(event) == "trade":
+                        pending.append(event)
+                        if len(pending) >= 100:
+                            n_trades += self._flush_trades(pending)
+                            pending.clear()
+                if pending:
+                    n_trades += self._flush_trades(pending)
+                    pending.clear()
+                backoff = 1.0
+                await asyncio.sleep(1.0)
+            except asyncio.TimeoutError:  # connexion zombie (ouverte mais muette) : reconnexion forcée
+                self.journal.append({"type": "ws_read_timeout", "stream": "trades", "ts": time.time()})
+                await asyncio.sleep(backoff)
+                backoff = next_backoff(backoff)
+            except Exception as exc:
+                self.journal.append({
+                    "type": "ws_error",
+                    "stream": "trades",
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "ts": time.time(),
+                })
+                await asyncio.sleep(backoff)
+                backoff = next_backoff(backoff)
+
+    async def _poll_loop(self) -> None:
+        while not self._stop.exists():
+            await self.poll_active(time.time())
+            await asyncio.sleep(self.s.poll_interval_s)
+
+    async def run(self) -> None:
+        tasks = [
+            asyncio.create_task(self._ws_loop()),
+            asyncio.create_task(self._ws_trade_loop()),
+            asyncio.create_task(self._poll_loop()),
+            asyncio.create_task(self._trades_loop()),
+        ]
+        if self.pumpfun_api is not None and getattr(self.s, "new_token_backfill_enabled", True):
+            tasks.append(asyncio.create_task(self._backfill_loop()))
+
+        async def watch_stop():
+            # STOP doit être honoré même si une boucle WS est bloquée sans événement entrant
+            while not self._stop.exists():
+                await asyncio.sleep(1.0)
+            for t in tasks:
+                t.cancel()
+
+        await asyncio.gather(*tasks, watch_stop(), return_exceptions=True)

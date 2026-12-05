@@ -1,0 +1,146 @@
+import struct
+import unittest
+
+from memebot import bonding
+
+
+def make_account(vtr, vsr, rtr, rsr, supply, complete=0):
+    return struct.pack("<8s5QB", b"\x00" * 8, vtr, vsr, rtr, rsr, supply, complete)
+
+
+class TestBonding(unittest.TestCase):
+    def setUp(self):
+        # courbe standard à la création : vtr-rtr = 73e12, vsr-rsr = 30 SOL
+        self.vtr = 1_073_000_000_000_000
+        self.vsr = 30_000_000_000  # 30 SOL en lamports
+        self.rtr = 1_000_000_000_000_000
+        self.bc = bonding.parse_bonding_curve(
+            make_account(self.vtr, self.vsr, self.rtr, 0, bonding.STANDARD_SUPPLY_RAW)
+        )
+
+    def test_parse_fields(self):
+        self.assertEqual(self.bc.virtual_token_reserves, self.vtr)
+        self.assertEqual(self.bc.virtual_sol_reserves, self.vsr)
+        self.assertEqual(self.bc.token_total_supply, bonding.STANDARD_SUPPLY_RAW)
+        self.assertFalse(self.bc.complete)
+
+    def test_parse_too_short(self):
+        with self.assertRaises(ValueError):
+            bonding.parse_bonding_curve(b"\x00" * 10)
+
+    def test_curve_type(self):
+        self.assertEqual(bonding.curve_type(bonding.STANDARD_SUPPLY_RAW), "standard")
+        self.assertEqual(bonding.curve_type(bonding.MAYHEM_SUPPLY_RAW), "mayhem")
+        self.assertEqual(bonding.curve_type(123), "unknown")
+
+    def test_standard_curve_proven_at_launch(self):
+        self.assertTrue(bonding.is_standard_curve(self.bc))
+        self.assertEqual(bonding.classify_curve(self.bc), "standard")
+
+    def test_mid_curve_standard_stays_proven(self):
+        # après des achats, à produit constant : vtr*vsr = (supply + vtr-rtr) * (vsr-rsr)
+        vtr = 1_000_000_000_000_000
+        vsr = 32_190_000_000  # k / vtr avec k = 1.073e15 * 30e9
+        bc = bonding.parse_bonding_curve(
+            make_account(vtr, vsr, vtr - 73_000_000_000_000, vsr - 30_000_000_000,
+                         bonding.STANDARD_SUPPLY_RAW)
+        )
+        self.assertTrue(bonding.is_standard_curve(bc))
+        mcap_sol, _ = bonding.market_cap(bc, 100.0)
+        self.assertAlmostEqual(mcap_sol, 32.19, places=6)
+
+    def test_small_rounding_drift_is_tolerated(self):
+        # dérive d'arrondi on-chain (quelques lamports) : la courbe reste standard prouvée
+        bc = bonding.parse_bonding_curve(
+            make_account(self.vtr, self.vsr + 500, self.rtr, 500, bonding.STANDARD_SUPPLY_RAW)
+        )
+        self.assertTrue(bonding.is_standard_curve(bc))
+
+    def test_mayhem_supply_is_not_standard(self):
+        # mayhem : offre 2 Md, un agent déplace la réserve de SOL -> mcap jamais calculée
+        bc = bonding.parse_bonding_curve(
+            make_account(2_146_000_000_000_000, 30_000_000_000,
+                         2_000_000_000_000_000, 0, bonding.MAYHEM_SUPPLY_RAW)
+        )
+        self.assertFalse(bonding.is_standard_curve(bc))
+        self.assertEqual(bonding.classify_curve(bc), "mayhem")
+        self.assertEqual(bonding.market_cap(bc, 100.0), (None, None))
+        self.assertIsNone(bonding.price_usd_per_token(bc, 100.0))
+
+    def test_pork_pork_like_curve_rejected(self):
+        # cas réel observé via test-rpc : écarts impossibles (réserve de SOL déplacée)
+        bc = bonding.parse_bonding_curve(
+            make_account(1_072_664_765_013_643, 159_695_752_586_648,
+                         792_764_765_013_643, 49_893_386_247, bonding.STANDARD_SUPPLY_RAW)
+        )
+        self.assertFalse(bonding.is_standard_curve(bc))
+        self.assertEqual(bonding.classify_curve(bc), "unknown")
+        self.assertEqual(bonding.market_cap(bc, 100.0), (None, None))
+        self.assertIsNone(bonding.price_usd_per_token(bc, 100.0))
+
+    def test_moved_sol_reserve_rejected(self):
+        # réserve de SOL déplacée par un agent (mayhem / hors SOL) : le produit constant casse
+        bc = bonding.parse_bonding_curve(
+            make_account(self.vtr, 159_695_752_586_648, self.rtr, 49_893_386_247, bonding.STANDARD_SUPPLY_RAW)
+        )
+        self.assertFalse(bonding.is_standard_curve(bc))
+
+    def test_complete_standard_curve_classified_standard(self):
+        # courbe migrée : réserves vidées, offre 1 Md -> standard (analysable post-migration)
+        bc = bonding.parse_bonding_curve(
+            make_account(0, 0, 0, 0, bonding.STANDARD_SUPPLY_RAW, complete=1)
+        )
+        self.assertFalse(bonding.is_standard_curve(bc))  # plus de réserves -> mcap vide
+        self.assertEqual(bonding.classify_curve(bc), "standard")
+
+    def test_market_cap_sol_and_usd(self):
+        mcap_sol, mcap_usd = bonding.market_cap(self.bc, 100.0)
+        expected_sol = self.vsr / self.vtr * bonding.STANDARD_SUPPLY_RAW / 1e9
+        self.assertAlmostEqual(mcap_sol, expected_sol, places=9)
+        self.assertAlmostEqual(mcap_usd, expected_sol * 100.0, places=6)
+
+    def test_market_cap_unknown_type_is_none(self):
+        bc = bonding.parse_bonding_curve(make_account(self.vtr, self.vsr, self.rtr, 0, 999))
+        self.assertEqual(bonding.market_cap(bc, 100.0), (None, None))
+
+    def test_market_cap_without_sol_price(self):
+        mcap_sol, mcap_usd = bonding.market_cap(self.bc, None)
+        self.assertIsNotNone(mcap_sol)
+        self.assertIsNone(mcap_usd)
+
+    def test_simulate_buy_keeps_constant_product(self):
+        out = bonding.simulate_buy_sol(self.bc, 1.0)
+        k = self.vtr * self.vsr
+        new_vsr = self.vsr + 1_000_000_000
+        self.assertAlmostEqual((self.vtr - out) * new_vsr, k, delta=k * 1e-9)
+
+    def test_simulate_buy_slippage_and_fee_reduce_tokens(self):
+        plain = bonding.simulate_buy_sol(self.bc, 1.0)
+        with_slip = bonding.simulate_buy_sol(self.bc, 1.0, fee_pct=1.25, slippage_pct=10.0)
+        self.assertLess(with_slip, plain)
+        self.assertGreater(with_slip, 0.0)
+
+    def test_curve_diag_supply_inconnue(self):
+        bc = bonding.parse_bonding_curve(make_account(self.vtr, self.vsr, self.rtr, 0, 999))
+        self.assertIn("supply=999", bonding.curve_diag(bc))
+
+    def test_curve_diag_produit_faux(self):
+        bc = bonding.parse_bonding_curve(
+            make_account(1_072_664_765_013_643, 159_695_752_586_648,
+                         792_764_765_013_643, 49_893_386_247, bonding.STANDARD_SUPPLY_RAW)
+        )
+        diag = bonding.curve_diag(bc)
+        self.assertIn("produit constant faux", diag)
+        self.assertIn("%", diag)
+
+    def test_curve_diag_standard(self):
+        self.assertNotIn("faux", bonding.curve_diag(self.bc))  # standard : pas de rejet à expliquer
+
+    def test_price_usd_per_token(self):
+        p = bonding.price_usd_per_token(self.bc, 100.0)
+        expected = (self.vsr / self.vtr) * 1e6 / 1e9 * 100.0
+        self.assertAlmostEqual(p, expected, places=12)
+
+
+if __name__ == "__main__":
+    unittest.main()

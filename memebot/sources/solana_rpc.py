@@ -1,0 +1,72 @@
+"""RPC Solana public : état de la bonding curve et signatures récentes (lecture seule).
+
+Les appels passent par RpcClient : round-robin multi-endpoints + retry/backoff sur 429.
+"""
+
+import base64
+
+import requests
+from solders.pubkey import Pubkey
+
+from ..rpcclient import RpcClient, RpcError
+
+
+class SolanaRpcSource:
+    def __init__(self, rpc_urls, program_id: str, timeout_s: float = 15.0, session=None):
+        self.client = RpcClient(rpc_urls, session or requests.Session(), timeout=timeout_s)
+        self.program_id = program_id
+        self.timeout = timeout_s
+
+    def bonding_curve_address(self, mint: str) -> str:
+        program = Pubkey.from_string(self.program_id)
+        mint_pk = Pubkey.from_string(mint)
+        addr, _ = Pubkey.find_program_address([b"bonding-curve", bytes(mint_pk)], program)
+        return str(addr)
+
+    def _post(self, method: str, params: list):
+        return self.client.post(method, params)
+
+    def get_bonding_curve(self, mint: str):
+        """Données brutes (bytes) du compte bonding curve, ou None si le compte n'existe pas."""
+        addr = self.bonding_curve_address(mint)
+        result = self._post("getAccountInfo", [addr, {"encoding": "base64"}])
+        value = result.get("value")
+        if value is None:
+            return None
+        return base64.b64decode(value["data"][0])
+
+    def recent_signatures(self, mint: str, limit: int = 100, until: str = None) -> list:
+        """Signatures du compte courbe, les plus récentes d'abord. `until` = curseur de marche
+        arrière (pagination getSignaturesForAddress) pour récupérer l'historique même tard."""
+        addr = self.bonding_curve_address(mint)
+        opts = {"limit": limit}
+        if until:
+            opts["until"] = until
+        result = self._post("getSignaturesForAddress", [addr, opts])
+        return [s["signature"] for s in result]
+
+    def get_transaction(self, signature: str):
+        # jsonParsed : la tx est renvoyée en JSON parsé (accountKeys en objets, data des instructions
+        # en paire [base64, "base64"]) — indispensable pour lire les instructions pump.fun.
+        # pump.fun émet des tx v1 -> maxSupportedTransactionVersion=1, avec repli sur 0.
+        for mstv in (1, 0):
+            try:
+                return self._post("getTransaction", [signature, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": mstv}])
+            except RpcError as exc:
+                if "version" in str(exc).lower() and mstv == 1:
+                    continue
+                raise
+        raise RpcError("getTransaction: aucune version supportée")
+
+    def get_bonding_curves(self, mints: list, chunk: int = 100) -> dict:
+        """Batch : {mint: bytes | None} via getMultipleAccounts (100 comptes max par appel)."""
+        out = {}
+        for i in range(0, len(mints), chunk):
+            part = mints[i : i + chunk]
+            addr_to_mint = {self.bonding_curve_address(m): m for m in part}
+            addrs = list(addr_to_mint)
+            result = self._post("getMultipleAccounts", [addrs, {"encoding": "base64"}])
+            for addr, acc in zip(addrs, result.get("value", [])):
+                mint = addr_to_mint.get(addr)
+                out[mint] = base64.b64decode(acc["data"][0]) if acc else None
+        return out

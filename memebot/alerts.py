@@ -1,0 +1,154 @@
+"""Alertes PAPER formatées pour Telegram (aucun ordre n'est jamais passé).
+
+Règle : une donnée absente s'affiche « — », jamais zéro.
+"""
+
+import html
+import time
+
+from . import __version__
+
+DEXSCREENER_TOKEN_URL = "https://dexscreener.com/solana/{mint}"
+
+PROFILE_A_ZONE_MIN_USD = 12000.0
+PROFILE_A_ZONE_MAX_USD = 20000.0
+PROFILE_A_MIN_HOLDERS = 100
+PROFILE_A_MAX_DEV_PCT = 10.0
+TOP10_RULE_PCT = 25.0
+
+
+def fmt_usd(v):
+    """15200 -> '15.2K $', 950 -> '950 $', None -> '—'."""
+    if v is None:
+        return "—"
+    if v >= 1000:
+        return f"{v / 1000:.1f}K $"
+    return f"{v:.0f} $"
+
+
+def fmt_pct(v):
+    if v is None:
+        return "—"
+    return f"{v:.2f} %".replace(".", ",")
+
+
+def fmt_age(seconds):
+    """190 -> '3m', 45 -> '45s', 3600 -> '1h', None -> '—'."""
+    if seconds is None:
+        return "—"
+    if seconds < 60:
+        return f"{int(seconds)}s"
+    if seconds < 3600:
+        return f"{int(seconds // 60)}m"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)}h"
+    return f"{int(seconds // 86400)}d"
+
+
+def fmt_x(v):
+    """1.04 -> '1.0x', None -> '—'."""
+    if v is None:
+        return "—"
+    return f"{v:.1f}x"
+
+
+def alert_badge(status: str) -> str:
+    """Badge de sécurité : 'non validé' tant que le verdict n'est pas confirmé."""
+    return "PAPER - non validé" if status != "confirmé" else "PAPER"
+
+
+def profile_checks(info: dict):
+    """Les 6 contrôles du profil A. Retourne [{label, ok, detail}]."""
+    zone = info.get("zone_mcap_usd")
+    checks = [
+        {"label": "Zone", "ok": zone is not None and PROFILE_A_ZONE_MIN_USD <= zone <= PROFILE_A_ZONE_MAX_USD,
+         "detail": fmt_usd(zone)},
+        {"label": "Montée", "ok": info.get("velocity_usd_min") is not None and info["velocity_usd_min"] > 0,
+         "detail": (fmt_usd(info["velocity_usd_min"]) + "/min") if info.get("velocity_usd_min") is not None else "—"},
+        {"label": "Dev", "ok": info.get("creator_share_pct") is not None and info["creator_share_pct"] < PROFILE_A_MAX_DEV_PCT,
+         "detail": fmt_pct(info.get("creator_share_pct"))},
+        {"label": "Bundles", "ok": info.get("bundles_count") is not None and info["bundles_count"] == 0,
+         "detail": str(info["bundles_count"]) if info.get("bundles_count") is not None else "—"},
+        {"label": "Holders", "ok": info.get("holders") is not None and info["holders"] >= PROFILE_A_MIN_HOLDERS,
+         "detail": str(info["holders"]) if info.get("holders") is not None else "—"},
+        {"label": "Zone décision", "ok": info.get("mcap_usd") is not None and info["mcap_usd"] >= PROFILE_A_ZONE_MIN_USD,
+         "detail": fmt_usd(info.get("mcap_usd"))},
+    ]
+    return checks
+
+
+def format_alert(mint: str, info: dict, *, status: str):
+    """Construit le message d'alerte au format Telegram HTML.
+
+    Retourne (texte_html, boutons) où boutons = [[(label, url), ...]].
+    """
+    title = " ".join(p for p in [info.get("name"), info.get("symbol")] if p) or mint[:12]
+    when = time.strftime("%d/%m à %H:%M", time.gmtime(info.get("now") or time.time()))
+    created = info.get("created_at")
+    created_str = time.strftime("%H:%M:%S", time.gmtime(created)) if created else "—"
+    t0 = info.get("t0_offset_s")
+    badge = alert_badge(status)
+    checks = profile_checks(info)
+    score = sum(1 for c in checks if c["ok"])
+    top10 = info.get("top10_pct")
+    top10_mark = "🚫" if (top10 is not None and top10 >= TOP10_RULE_PCT) else "✅"
+    top10_detail = (f"{fmt_pct(top10)} (seuil < {TOP10_RULE_PCT:.0f} %, hors règle)"
+                    if top10 is not None and top10 >= TOP10_RULE_PCT
+                    else (fmt_pct(top10) if top10 is not None else "—"))
+    decision_time = ""
+    if t0 is not None and created is not None:
+        decision_time = time.strftime("%H:%M:%S", time.gmtime(created + t0))
+
+    lines = [
+        f"<b>{html.escape(str(title))}</b> · {when}",
+        f"🚨 <b>Banger Alert</b> 🚨 · <b>{html.escape(badge)}</b>",
+        f"⚡ <b>{html.escape(str(info.get('signal') or 'RALLY'))}</b> · {html.escape(str(info.get('profile') or 'Rally'))}",
+        f"├ Age: {fmt_age(info.get('age_s'))} (créé à {created_str})",
+        f"└ Bot @ {fmt_usd(info.get('mcap_usd'))} [{fmt_x(info.get('entry_x'))}]"
+        + (f" ({fmt_age(t0)})" if t0 is not None else ""),
+        "",
+        f"<code>{html.escape(mint)}</code>",
+        "",
+        f"Marketcap = {fmt_usd(info.get('mcap_usd'))} (relevé {html.escape(str(info.get('trigger') or ''))}"
+        + (f", t0 + {t0} s)" if t0 is not None else ")"),
+        f"Volume = {fmt_usd(info.get('volume_usd'))} (depuis création)",
+        f"Holders = {info['holders'] if info.get('holders') is not None else '—'}",
+        "",
+        f"{'✅' if score == len(checks) else '⚠️'} Profil A {score}/{len(checks)} {'✅' if score == len(checks) else ''}".rstrip(),
+        *[
+            (f"{'└' if i == len(checks) - 1 else '├'} {c['label']} {'✅' if c['ok'] else '❌'} {c['detail']}")
+            for i, c in enumerate(checks)
+        ],
+        "",
+        "Auditor (info, avant migration)",
+        f"├ Top 10 {top10_mark} {top10_detail}",
+        "└ Mint · Freeze · LP · Pool · Délégations : n/a avant migration",
+        "",
+        f"Règle v{__version__} · profil A · décision à t0 + {t0} s" + (f" ({decision_time})" if decision_time else ""),
+        "Aucun ordre passé par le bot (mode PAPER).",
+        f"<b>{html.escape(badge)}</b> — simulation, pas un conseil financier",
+    ]
+    text = "\n".join(lines)
+    buttons = [[("📈 Chart", DEXSCREENER_TOKEN_URL.format(mint=mint))]]
+    return text, buttons
+
+
+def build_alert(mint: str, signal_details: dict, *, verdict, allow_unvalidated: bool):
+    """Retourne le message d'alerte, ou None si les alertes sont verrouillées.
+
+    Tant que le verdict n'est pas « confirmé », aucune alerte n'est envoyée ;
+    si allow_unvalidated est vrai, le message porte la mention « NON VALIDÉ ».
+    """
+    if verdict != "confirmé":
+        if not allow_unvalidated:
+            return None
+        prefix = "⚠️ NON VALIDÉ (aucun signal confirmé à ce jour) — "
+    else:
+        prefix = ""
+    lines = [f"{prefix}Alerte PAPER (aucun ordre passé) : {mint}"]
+    for key in sorted(signal_details):
+        value = signal_details[key]
+        if value is not None:
+            lines.append(f"- {key}: {value}")
+    lines.append("Ce message n'est pas un conseil financier.")
+    return "\n".join(lines)

@@ -1,0 +1,125 @@
+import unittest
+
+from memebot.alerts import (
+    alert_badge, build_alert, fmt_age, fmt_usd, fmt_x, format_alert, profile_checks,
+)
+
+
+class TestBuildAlert(unittest.TestCase):
+    def test_locked_without_confirmed_verdict(self):
+        msg = build_alert("mintA", {"s": 1.0}, verdict=None, allow_unvalidated=False)
+        self.assertIsNone(msg)
+        msg = build_alert("mintA", {"s": 1.0}, verdict="insuffisant", allow_unvalidated=False)
+        self.assertIsNone(msg)
+
+    def test_unvalidated_alert_is_marked(self):
+        msg = build_alert("mintA", {"s": 1.0}, verdict=None, allow_unvalidated=True)
+        self.assertIn("NON VALIDÉ", msg)
+        self.assertIn("mintA", msg)
+        self.assertIn("pas un conseil financier", msg)
+
+    def test_confirmed_verdict_has_no_warning(self):
+        msg = build_alert("mintA", {"s": 1.0, "noise": None}, verdict="confirmé", allow_unvalidated=False)
+        self.assertNotIn("NON VALIDÉ", msg)
+        self.assertNotIn("noise", msg)  # signaux vides exclus
+        self.assertIn("- s: 1.0", msg)
+
+
+class TestFormatHelpers(unittest.TestCase):
+    def test_fmt_usd(self):
+        self.assertEqual(fmt_usd(15200.0), "15.2K $")
+        self.assertEqual(fmt_usd(950.0), "950 $")
+        self.assertEqual(fmt_usd(None), "—")
+
+    def test_fmt_age(self):
+        self.assertEqual(fmt_age(45), "45s")
+        self.assertEqual(fmt_age(190), "3m")
+        self.assertEqual(fmt_age(3600), "1h")
+        self.assertEqual(fmt_age(None), "—")
+
+    def test_fmt_x(self):
+        self.assertEqual(fmt_x(1.04), "1.0x")
+        self.assertEqual(fmt_x(None), "—")
+
+    def test_badge(self):
+        self.assertEqual(alert_badge("confirmé"), "PAPER")
+        self.assertEqual(alert_badge("non validé"), "PAPER - non validé")
+
+
+class TestFormatAlert(unittest.TestCase):
+    def test_design_and_safety(self):
+        info = {
+            "name": "Gem<script>", "symbol": "GEM", "created_at": 1000.0, "age_s": 190,
+            "mcap_usd": 15200.0, "entry_x": 1.27, "trigger": "mcap_15000",
+            "t0_offset_s": 30, "volume_usd": 16800.0, "signal": "RALLY", "profile": "Rally",
+            "now": 1190.0,
+        }
+        text, buttons = format_alert("MintABC123", info, status="non validé")
+        self.assertIn("🚨 <b>Banger Alert</b> 🚨", text)
+        self.assertIn("PAPER - non validé", text)
+        self.assertIn("⚡ <b>RALLY</b> · Rally", text)
+        self.assertIn("├ Age: 3m", text)
+        self.assertIn("└ Bot @ 15.2K $ [1.3x] (30s)", text)
+        self.assertIn("<code>MintABC123</code>", text)
+        self.assertIn("Marketcap = 15.2K $", text)
+        self.assertIn("Volume = 16.8K $", text)
+        self.assertIn("pas un conseil financier", text)
+        self.assertIn("Gem&lt;script&gt;", text)  # contenu échappé (HTML)
+        self.assertNotIn("<script>", text)
+        self.assertEqual(buttons, [[("📈 Chart", "https://dexscreener.com/solana/MintABC123")]])
+
+    def test_confirmed_status_has_no_warning_badge(self):
+        text, _ = format_alert("M", {"name": "X"}, status="confirmé")
+        self.assertIn("<b>PAPER</b>", text)
+        self.assertNotIn("non validé", text)
+
+    def test_full_sections_like_reference(self):
+        info = {
+            "name": "Gemwave", "symbol": "GEM", "created_at": 1000.0, "age_s": 190,
+            "mcap_usd": 15200.0, "entry_x": 1.27, "trigger": "mcap_15000", "t0_offset_s": 30,
+            "volume_usd": 16800.0, "signal": "RALLY", "profile": "Rally", "now": 1190.0,
+            "zone_mcap_usd": 12100.0, "velocity_usd_min": 3700.0, "creator_share_pct": 3.46,
+            "bundles_count": 0, "holders": 111, "top10_pct": 26.9,
+        }
+        text, _ = format_alert("MintABC123", info, status="non validé")
+        self.assertIn("Holders = 111", text)
+        self.assertIn("Profil A 6/6", text)
+        self.assertIn("├ Zone ✅ 12.1K $", text)
+        self.assertIn("├ Montée ✅ 3.7K $/min", text)
+        self.assertIn("├ Dev ✅ 3,46 %", text)
+        self.assertIn("├ Bundles ✅ 0", text)
+        self.assertIn("├ Holders ✅ 111", text)
+        self.assertIn("└ Zone décision ✅ 15.2K $", text)
+        self.assertIn("Auditor (info, avant migration)", text)
+        self.assertIn("Top 10 🚫 26,90 % (seuil < 25 %, hors règle)", text)
+        self.assertIn("n/a avant migration", text)
+        self.assertIn("Aucun ordre passé par le bot", text)
+        self.assertIn("pas un conseil financier", text)
+        self.assertIn("décision à t0 + 30 s", text)
+
+    def test_missing_data_is_dash_never_zero(self):
+        text, _ = format_alert("M", {"name": "X"}, status="confirmé")
+        self.assertIn("Holders = —", text)
+        self.assertIn("Volume = —", text)
+        self.assertNotIn("Holders = 0", text)
+        checks = profile_checks({})
+        self.assertTrue(all(c["detail"] == "—" for c in checks))
+
+
+class TestProfileChecks(unittest.TestCase):
+    def test_all_pass(self):
+        info = {"zone_mcap_usd": 12100.0, "velocity_usd_min": 3700.0, "creator_share_pct": 3.46,
+                "bundles_count": 0, "holders": 111, "mcap_usd": 15200.0}
+        checks = profile_checks(info)
+        self.assertEqual(len(checks), 6)
+        self.assertTrue(all(c["ok"] for c in checks))
+
+    def test_failing_checks(self):
+        checks = profile_checks({"zone_mcap_usd": 50000.0, "velocity_usd_min": -5.0,
+                                 "creator_share_pct": 40.0, "bundles_count": 3,
+                                 "holders": 10, "mcap_usd": 15200.0})
+        self.assertEqual(sum(1 for c in checks if c["ok"]), 1)  # seule la zone décision passe
+
+
+if __name__ == "__main__":
+    unittest.main()

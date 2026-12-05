@@ -1,0 +1,145 @@
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+
+def _load_dotenv(path=None) -> None:
+    """Charge un fichier .env (lignes KEY=VALUE) dans os.environ.
+
+    Le fichier .env est la source de vérité du projet : il ÉCRASE les variables héritées
+    de l'environnement (sinon un export accidentel dans un shell se propagerait à tous les
+    processus relancés par /maj et .env serait ignoré).
+    Appelé automatiquement à l'import : le token n'est jamais écrit dans le code.
+    """
+    candidates = [path] if path is not None else [Path(".env"), Path(__file__).resolve().parent.parent / ".env"]
+    for candidate in candidates:
+        if candidate is not None and Path(candidate).is_file():
+            # dans un même fichier, la DERNIÈRE occurrence d'une clé gagne (comme python-dotenv)
+            values = {}
+            for line in Path(candidate).read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                values[key.strip()] = value.strip().strip('"').strip("'")
+            for key, value in values.items():
+                if key:
+                    os.environ[key] = value
+            return
+
+
+_load_dotenv()
+
+
+def _env_str(name: str, default: str = "") -> str:
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return default
+    return raw
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return default
+    return float(raw)
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return default
+    return int(raw)
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+@dataclass
+class Settings:
+    """Configuration lue dans les variables d'environnement (fichier .env)."""
+
+    telegram_bot_token: str = _env_str("TELEGRAM_BOT_TOKEN")
+    database_path: str = _env_str("DATABASE_PATH", "memebot.db")
+    journal_dir: str = _env_str("JOURNAL_DIR", "journal")
+    stop_file: str = _env_str("STOP_FILE", "STOP")
+
+    paper_only: bool = _env_bool("PAPER_ONLY", True)
+    allow_unvalidated_alerts: bool = _env_bool("ALLOW_UNVALIDATED_ALERTS", False)
+
+    solana_rpc_url: str = _env_str("SOLANA_RPC_URL", "https://api.mainnet-beta.solana.com")
+    solana_rpc_urls: tuple = tuple(
+        u.strip()
+        for u in _env_str(
+            "SOLANA_RPC_URLS",
+            # endpoints publics sans clé : ankr/drpc renvoient 403/400 -> retirés (ralentissaient tout)
+            "https://api.mainnet-beta.solana.com,https://solana-rpc.publicnode.com",
+        ).split(",")
+        if u.strip()
+    )
+    pumpportal_ws_url: str = _env_str("PUMPPORTAL_WS_URL", "wss://pumpportal.fun/api/data")
+    pumpfun_api_urls: tuple = tuple(
+        u.strip()
+        for u in _env_str(
+            "PUMPFUN_API_URLS",
+            # failover : si l'un renvoie 530/502 (incident ou blocage IP datacenter), on essaie le suivant
+            "https://frontend-api.pump.fun,https://frontend-api-v3.pump.fun",
+        ).split(",")
+        if u.strip()
+    )
+    # Backfill HTTP des nouveaux coins via l'API frontend de pump.fun : rattrape les créations
+    # manquées pendant une panne du WS PumpPortal (HTTP 502). NEW_TOKEN_BACKFILL=0 pour désactiver.
+    new_token_backfill_enabled: bool = _env_bool("NEW_TOKEN_BACKFILL", True)
+    new_token_backfill_interval_s: float = _env_float("NEW_TOKEN_BACKFILL_INTERVAL_S", 60.0)
+    new_token_backfill_window_s: float = _env_float("NEW_TOKEN_BACKFILL_WINDOW_S", 7200.0)
+    new_token_backfill_limit: int = _env_int("NEW_TOKEN_BACKFILL_LIMIT", 100)
+    new_token_backfill_max_pages: int = _env_int("NEW_TOKEN_BACKFILL_MAX_PAGES", 10)
+    # Filet de secours DexScreener (tokens boostés) si l'API pump.fun est bloquée pour notre IP
+    new_token_backfill_boosts: bool = _env_bool("NEW_TOKEN_BACKFILL_BOOSTS", True)
+    new_token_backfill_boosts_limit: int = _env_int("NEW_TOKEN_BACKFILL_BOOSTS_LIMIT", 25)
+    dexscreener_base_url: str = _env_str("DEXSCREENER_BASE_URL", "https://api.dexscreener.com")
+    coingecko_base_url: str = _env_str("COINGECKO_BASE_URL", "https://api.coingecko.com/api/v3")
+
+    pumpfun_program_id: str = _env_str(
+        "PUMPFUN_PROGRAM_ID", "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+    )
+
+    poll_interval_s: float = _env_float("POLL_INTERVAL_S", 5.0)
+    gap_threshold_s: float = _env_float("GAP_THRESHOLD_S", 60.0)
+    # Alerte Telegram si un flux WS (tokens/trades) est muet depuis plus de ce délai
+    ws_alert_down_s: float = _env_float("WS_ALERT_DOWN_S", 180.0)  # 180 s : le WS gratuit coupe souvent, on n'alerte que sur un vrai silence
+    # Seuil d'alerte spécifique au flux trades (plus bavard/instable) ; défaut = WS_ALERT_DOWN_S
+    ws_alert_down_trades_s: float = _env_float("WS_ALERT_DOWN_TRADES_S", 600.0)  # flux trades très instable côté PumpPortal : 10 min avant alerte
+    # Alerte Telegram si l'API pump.fun (backfill HTTP) ne répond plus depuis ce délai
+    api_alert_down_s: float = _env_float("API_ALERT_DOWN_S", 180.0)
+
+    mcap_thresholds_usd: tuple = (12000.0, 15000.0, 20000.0)
+    snapshot_offsets_s: tuple = (60.0, 120.0, 300.0, 600.0, 1800.0)
+    post_migration_offsets_s: tuple = (300.0, 900.0, 3600.0, 21600.0, 86400.0)
+    dexscreener_max_addresses: int = 30
+
+    entry_delay_s: float = _env_float("ENTRY_DELAY_S", 40.0)
+    ticket_usd: float = _env_float("TICKET_USD", 47.50)
+    slippage_pct: float = _env_float("SLIPPAGE_PCT", 10.0)
+    fee_pct_per_leg: float = _env_float("FEE_PCT_PER_LEG", 1.25)
+    win_pct: float = _env_float("WIN_PCT", 100.0)
+    loss_pct: float = _env_float("LOSS_PCT", -50.0)
+    label_window_s: float = _env_float("LABEL_WINDOW_S", 3600.0)
+
+    min_coins_for_verdict: int = _env_int("MIN_COINS_FOR_VERDICT", 100)
+    min_winners_for_verdict: int = _env_int("MIN_WINNERS_FOR_VERDICT", 10)
+    min_alerts_for_verdict: int = _env_int("MIN_ALERTS_FOR_VERDICT", 10)
+    lift_min: float = _env_float("LIFT_MIN", 2.0)
+
+    journal_keep_days: int = _env_int("JOURNAL_KEEP_DAYS", 60)
+    journal_max_mb: int = _env_int("JOURNAL_MAX_MB", 12000)
+
+    request_timeout_s: float = _env_float("REQUEST_TIMEOUT_S", 15.0)
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        return cls()
