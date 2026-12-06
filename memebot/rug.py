@@ -10,12 +10,17 @@ Seuils lus via getattr(settings, ...) avec défauts, ajustables dans le .env :
                                    (pump.fun révoque les deux à la création)
 - bundle                       : au moins un achat bundle -> rug
 - pnl < -90 % (rétrospectif)     : chute brutale
+- seen_before_count (rug_seen_before_min, 2)     : nb de premiers acheteurs déjà vus sur un
+                                                   coin connu-rug AVANT t_décision (point-in-time)
+- creator_rug_history (rug_creator_rug_hist_min, 1) : nb de coins déjà lancés par ce créateur
+                                                   et connus-rug AVANT t_décision
 """
 
 
 def is_rug(*, creator_share=None, top10_weight=None, fees_paid_sol=None,
            dust_wallet_pct=None, fresh_holdings_pct=None, bundle_buys=0,
-           pnl_pct=None, s=None, mint_auth=None, freeze_auth=None) -> tuple:
+           pnl_pct=None, s=None, mint_auth=None, freeze_auth=None,
+           seen_before_count=None, creator_rug_history=None) -> tuple:
     """Retourne (rug: bool, raisons: [str])."""
     g = lambda name, default: getattr(s, name, default) if s is not None else default
     reasons = []
@@ -33,6 +38,10 @@ def is_rug(*, creator_share=None, top10_weight=None, fees_paid_sol=None,
         reasons.append("mint_auth_active")
     if freeze_auth:  # idem pour freeze
         reasons.append("freeze_auth_active")
+    if seen_before_count is not None and seen_before_count >= g("rug_seen_before_min", 2):
+        reasons.append(f"seen_before x{seen_before_count}")
+    if creator_rug_history is not None and creator_rug_history >= g("rug_creator_rug_hist_min", 1):
+        reasons.append(f"creator_rug_hist x{creator_rug_history}")
     if bundle_buys and bundle_buys > 0:
         reasons.append(f"bundle x{bundle_buys}")
     if pnl_pct is not None and pnl_pct < -0.9:

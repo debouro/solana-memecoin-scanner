@@ -233,3 +233,27 @@ class TestAlertRoutingTopic(unittest.TestCase):
             col._alert_sender()("M", "x", None)
             self.assertEqual(p.call_args.kwargs["json"]["chat_id"], 42)
             self.assertNotIn("message_thread_id", p.call_args.kwargs["json"])
+
+
+class TestRugReputationRules(unittest.TestCase):
+    def test_seen_before_et_creator_rug_hist_flaggent_rug(self):
+        from memebot import rug
+        r, why = rug.is_rug(seen_before_count=2, s=None)
+        self.assertTrue(r)
+        self.assertTrue(any("seen_before" in w for w in why))
+        r, why = rug.is_rug(creator_rug_history=1, s=None)
+        self.assertTrue(r)
+        self.assertTrue(any("creator_rug_hist" in w for w in why))
+
+    def test_sous_les_seuils_pas_rug(self):
+        from memebot import rug
+        r, _ = rug.is_rug(seen_before_count=1, creator_rug_history=0, s=None)
+        self.assertFalse(r)
+
+    def test_seuils_ajustables_via_settings(self):
+        from memebot import rug
+        class S:
+            rug_seen_before_min = 3
+            rug_creator_rug_hist_min = 2
+        r, _ = rug.is_rug(seen_before_count=2, creator_rug_history=1, s=S())
+        self.assertFalse(r)

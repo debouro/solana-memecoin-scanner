@@ -383,9 +383,19 @@ class Collector:
         enrich = self._enrich_at_decision(mint, ts, bc) if is_decision else (None, None, None, None, None)
         fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, chain = enrich
         tsignals = None
+        rep = None
         if is_decision:
             crow0 = self.conn.execute("SELECT created_at FROM coins WHERE mint=?", (mint,)).fetchone()
             tsignals = self._trade_signals_at_decision(mint, creator, ts, crow0[0] if crow0 else None)
+            # Réputation inter-coins STRICTEMENT point-in-time pour le rug-check live :
+            # on remplit d'abord rug_eval pour les coins dont le rug est DÉJÀ connu à ts
+            # (t_dec + 900 s <= ts), puis on calcule seen_before / creator_rug_history.
+            from . import reputation, rug_eval
+            rug_eval.ensure_known_before(self.conn, ts, tier=decision_label)
+            rep = {
+                "seen_before_count": reputation.seen_before_count(self.conn, mint, ts, tier=decision_label),
+                "creator_rug_history": reputation.creator_rug_history(self.conn, creator, ts, tier=decision_label),
+            }
         # enrich_ok=0 si l'enrichissement RPC a échoué (fees/auth None) -> le label de ce coin
         # sera EXCLU de l'analyse (donnée incomplète, pas un coin "sain"). dust peut être None
         # légitimement (pas de trades) : non bloquant.
@@ -426,6 +436,8 @@ class Collector:
                 buy_count=(tsignals or {}).get("buy_count") if is_dec else None,
                 sniper_buys=(tsignals or {}).get("sniper_buys") if is_dec else None,
                 creator_prior_launches=(tsignals or {}).get("creator_prior_launches") if is_dec else None,
+                seen_before_count=(rep or {}).get("seen_before_count") if is_dec else None,
+                creator_rug_history=(rep or {}).get("creator_rug_history") if is_dec else None,
             )
             self.journal.append({"type": "snapshot", "mint": mint, "trigger": trigger.label,
                                  "mcap_usd": mcap_usd, "price_usd": price_usd, "ts": trigger.at_ts})
@@ -435,7 +447,9 @@ class Collector:
                                          mint_auth=mint_auth, freeze_auth=freeze_auth,
                                          top10_weight_chain=(chain or {}).get("top10_weight"),
                                          creator_share_chain=(chain or {}).get("creator_share"),
-                                         fresh_holdings_pct=(tsignals or {}).get("fresh_holdings_pct"))
+                                         fresh_holdings_pct=(tsignals or {}).get("fresh_holdings_pct"),
+                                         seen_before_count=(rep or {}).get("seen_before_count"),
+                                         creator_rug_history=(rep or {}).get("creator_rug_history"))
             self._maybe_alert(mint, ts, mcap_usd, triggers)
         if mcap_usd is not None:
             for alert_id in watch.fire_due(self.conn, mint, mcap_usd, ts, self._watch_sender()):
@@ -566,7 +580,8 @@ class Collector:
                                fees_paid_sol=None, dust_wallet_pct=None,
                                mint_auth=None, freeze_auth=None,
                                top10_weight_chain=None, creator_share_chain=None,
-                               fresh_holdings_pct=None) -> None:
+                               fresh_holdings_pct=None, seen_before_count=None,
+                               creator_rug_history=None) -> None:
         """Au franchissement du seuil de décision (12k$) : rug-check avec les signaux
         connus à t_décision (holder stats depuis les trades + bundles). Si rug ->
         status='rug' (exclu des labels, plus sondé). Les champs enrichis (fees, dust)
@@ -604,6 +619,8 @@ class Collector:
             mint_auth=mint_auth,
             freeze_auth=freeze_auth,
             fresh_holdings_pct=fresh_holdings_pct,
+            seen_before_count=seen_before_count,
+            creator_rug_history=creator_rug_history,
             bundle_buys=bundle_buys,
             s=self.s,
         )

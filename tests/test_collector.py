@@ -1233,3 +1233,75 @@ class TestMaybeAlertInfo(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestReputationAtDecision(unittest.TestCase):
+    """Rug-check live câblé sur la réputation inter-coins point-in-time (reputation.py) :
+    un coin est flaggé rug si son créateur a déjà un coin connu-rug AVANT la décision
+    (creator_rug_history), ou si >= 2 de ses premiers acheteurs ont déjà acheté un
+    coin connu-rug AVANT la décision (seen_before_count)."""
+    MINT = "RepX111111111111111111111111111111111111111"
+    CREATOR = "creatorRep"
+
+    def _prior_rug(self, conn, mint, creator, t_dec=1000.0):
+        db.insert_coin(conn, mint, "P", "P", creator, t_dec - 100, curve_type="standard")
+        db.insert_snapshot(conn, mint=mint, ts=t_dec, trigger="mcap_12000", mcap_usd=12000.0,
+                           price_usd=1.0, holders=None, top10_weight=None, creator_share=None)
+        # dd 80 % dans les 15 min -> rug_true=1 (vérité terrain indépendante des features)
+        db.insert_snapshot(conn, mint=mint, ts=t_dec + 100, trigger="mcap_15000", mcap_usd=13000.0,
+                           price_usd=0.2, holders=None, top10_weight=None, creator_share=None)
+
+    def _decide(self, col, conn, mint, ts=2000.0):
+        col.dexscreener = FakeDex({mint: 13000.0})
+        raw = make_account(3_300_000_000_000, 30_000_000_000, 0, 0, bonding.STANDARD_SUPPLY_RAW)
+        col.process_coin(mint, ts, raw, dex_fallback=True)
+
+    def _rep_cols(self, conn, mint):
+        return conn.execute(
+            "SELECT seen_before_count, creator_rug_history FROM snapshots "
+            "WHERE mint=? AND trigger='mcap_12000'", (mint,)
+        ).fetchone()
+
+    def test_creator_rug_history_flag_rug_et_stocke(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        self._prior_rug(conn, "PriorRug1", self.CREATOR, t_dec=1000.0)  # connu à t0 >= 1900
+        db.insert_coin(conn, self.MINT, "X", "X", self.CREATOR, 1500.0, curve_type="standard")
+        self._decide(col, conn, self.MINT, ts=2000.0)
+        row = self._rep_cols(conn, self.MINT)
+        self.assertIsNotNone(row)
+        self.assertEqual(row[1], 1)  # creator_rug_history = 1
+        status = conn.execute("SELECT status FROM coins WHERE mint=?", (self.MINT,)).fetchone()[0]
+        self.assertEqual(status, "rug")
+        self.assertIn("creator_rug_hist", db.get_meta(conn, f"rug_reasons_{self.MINT}"))
+
+    def test_seen_before_flag_rug(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        self._prior_rug(conn, "PriorRugA", "otherCreatorA", t_dec=1000.0)
+        self._prior_rug(conn, "PriorRugB", "otherCreatorB", t_dec=1000.0)
+        db.insert_trade(conn, signature="pa", mint="PriorRugA", ts=950.0, side="buy",
+                        sol_amount=1.0, token_amount=100.0, trader="insider1")
+        db.insert_trade(conn, signature="pb", mint="PriorRugB", ts=950.0, side="buy",
+                        sol_amount=1.0, token_amount=100.0, trader="insider2")
+        db.insert_coin(conn, self.MINT, "X", "X", "freshCreator", 1500.0, curve_type="standard")
+        # premiers acheteurs de X (dans les 10 min après création) déjà vus sur des rugs connus
+        db.insert_trade(conn, signature="x1", mint=self.MINT, ts=1510.0, side="buy",
+                        sol_amount=1.0, token_amount=100.0, trader="insider1")
+        db.insert_trade(conn, signature="x2", mint=self.MINT, ts=1520.0, side="buy",
+                        sol_amount=1.0, token_amount=100.0, trader="insider2")
+        self._decide(col, conn, self.MINT, ts=2000.0)
+        row = self._rep_cols(conn, self.MINT)
+        self.assertEqual(row[0], 2)  # seen_before_count = 2
+        self.assertEqual(row[1], 0)  # créateur inconnu de la base
+        status = conn.execute("SELECT status FROM coins WHERE mint=?", (self.MINT,)).fetchone()[0]
+        self.assertEqual(status, "rug")
+        self.assertIn("seen_before", db.get_meta(conn, f"rug_reasons_{self.MINT}"))
+
+    def test_pas_de_lookahead_rug_trop_recent_pas_compte(self):
+        # le coin précédent a rugué à t_dec=1500 : à t0=2000 son résultat n'est PAS
+        # encore connu (1500+900 > 2000) -> creator_rug_history doit rester 0
+        col, conn, journal = make_collector(FakeDex({}))
+        self._prior_rug(conn, "PriorRugRecent", self.CREATOR, t_dec=1500.0)
+        db.insert_coin(conn, self.MINT, "X", "X", self.CREATOR, 1500.0, curve_type="standard")
+        self._decide(col, conn, self.MINT, ts=2000.0)
+        row = self._rep_cols(conn, self.MINT)
+        self.assertEqual(row[1], 0)  # anti-lookahead : le rug récent n'est pas compté

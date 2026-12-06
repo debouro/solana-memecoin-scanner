@@ -103,6 +103,33 @@ def compute_ground_truth(conn, tier="mcap_12000") -> int:
     return n
 
 
+def ensure_known_before(conn, t0, tier="mcap_12000") -> int:
+    """Remplit PARESSEUSEMENT rug_eval pour les décisions du palier dont le résultat
+    est OBSERVABLE avant t0 (t_decision + HORIZON_S <= t0) et qui n'y figurent pas encore.
+
+    Sert au rug-check LIVE : reputation.py ne doit s'appuyer que sur des coins dont le
+    rug était déjà connu à l'instant t0 (sinon lookahead). Appelé à chaque décision 12k$
+    avec t0 = ts de la décision ; coût nul en RPC (SQL uniquement, ground truth depuis
+    snapshots/trades déjà en base)."""
+    n = 0
+    for mint, t_dec in conn.execute(
+        "SELECT s.mint, MIN(s.ts) FROM snapshots s WHERE s.trigger=? GROUP BY s.mint", (tier,)
+    ).fetchall():
+        if t_dec is None or t_dec + HORIZON_S > t0:
+            continue
+        if conn.execute("SELECT 1 FROM rug_eval WHERE mint=? AND tier=?", (mint, tier)).fetchone():
+            continue
+        rug, dd, cpos, csold = ground_truth_at(conn, mint, t_dec)
+        conn.execute(
+            "INSERT OR REPLACE INTO rug_eval(mint, tier, t_decision, dd_15m, creator_pos, creator_sold_10m, rug_true) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (mint, tier, t_dec, dd, cpos, csold, rug),
+        )
+        n += 1
+    conn.commit()
+    return n
+
+
 def trade_features_at(conn, mint, t0, created_at, creator):
     """Features dérivées des trades STRICTEMENT à t0 (ts <= t0) — point-in-time."""
     trows = conn.execute(
