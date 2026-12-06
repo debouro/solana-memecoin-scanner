@@ -1,0 +1,101 @@
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+from memebot import db, rug_eval
+
+MINT = "So11111111111111111111111111111111111111112"
+CREATOR = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+
+
+class TestGroundTruth(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.conn = db.connect(Path(self.tmp.name) / "t.db")
+
+    def tearDown(self):
+        self.conn.close()
+        self.tmp.cleanup()
+
+    def _coin(self, mint, creator=CREATOR):
+        db.insert_coin(self.conn, mint, "N", "S", creator, 900.0, curve_type="standard")
+        db.insert_snapshot(self.conn, mint=mint, ts=1000.0, trigger="mcap_12000",
+                           mcap_usd=12000.0, price_usd=1.0, holders=None,
+                           top10_weight=None, creator_share=None)
+
+    def test_drawdown_70pct_in_15m_is_rug(self):
+        self._coin(MINT)
+        # prix : 1.0 à t_dec, pic 1.0, puis chute à 0.25 -> dd = 75 %
+        db.insert_snapshot(self.conn, mint=MINT, ts=1000.0, trigger="mcap_15000",
+                           mcap_usd=15000.0, price_usd=1.0, holders=None,
+                           top10_weight=None, creator_share=None)
+        db.insert_post_migration_price(self.conn, mint=MINT, ts=1100.0, offset_label="+100s",
+                                        price_usd=0.25, liquidity_usd=None, volume_usd=None)
+        n = rug_eval.compute_ground_truth(self.conn, now=2000.0)
+        self.assertEqual(n, 1)
+        row = self.conn.execute("SELECT dd_15m, rug_true FROM rug_eval WHERE mint=?", (MINT,)).fetchone()
+        self.assertAlmostEqual(row[0], 0.75, places=9)
+        self.assertEqual(row[1], 1)
+
+    def test_creator_dump_is_rug(self):
+        self._coin(MINT)
+        # créateur achète 1000 à t<=1000, revend 600 dans les 10 min après -> dump 60 %
+        db.insert_trade(self.conn, signature="c1", mint=MINT, ts=950.0, side="buy",
+                        sol_amount=1.0, token_amount=1000.0, trader=CREATOR)
+        db.insert_trade(self.conn, signature="c2", mint=MINT, ts=1100.0, side="sell",
+                        sol_amount=0.6, token_amount=600.0, trader=CREATOR)
+        rug_eval.compute_ground_truth(self.conn, now=2000.0)
+        row = self.conn.execute(
+            "SELECT creator_pos, creator_sold_10m, rug_true FROM rug_eval WHERE mint=?", (MINT,)
+        ).fetchone()
+        self.assertAlmostEqual(row[0], 1000.0)
+        self.assertAlmostEqual(row[1], 600.0)
+        self.assertEqual(row[2], 1)
+
+    def test_healthy_coin_not_rug(self):
+        self._coin(MINT)
+        db.insert_post_migration_price(self.conn, mint=MINT, ts=1100.0, offset_label="+100s",
+                                        price_usd=1.5, liquidity_usd=None, volume_usd=None)
+        rug_eval.compute_ground_truth(self.conn, now=2000.0)
+        row = self.conn.execute("SELECT rug_true FROM rug_eval WHERE mint=?", (MINT,)).fetchone()
+        self.assertEqual(row[0], 0)
+
+
+class TestEvalRules(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.conn = db.connect(Path(self.tmp.name) / "t.db")
+
+    def tearDown(self):
+        self.conn.close()
+        self.tmp.cleanup()
+
+    def test_per_rule_confusion(self):
+        # 2 coins : un rug (fees faibles), un sain (tout ok)
+        for mint, fees, rug in ((MINT, 0.5, 1), ("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", 5.0, 0)):
+            db.insert_coin(self.conn, mint, "N", "S", CREATOR, 900.0, curve_type="standard")
+            db.insert_snapshot(self.conn, mint=mint, ts=1000.0, trigger="mcap_12000",
+                               mcap_usd=12000.0, price_usd=1.0, holders=10,
+                               top10_weight=0.1, creator_share=0.05,
+                               fees_paid_sol=fees, dust_wallet_pct=0.1,
+                               mint_auth="", freeze_auth="")
+            db.insert_post_migration_price(self.conn, mint=mint, ts=1100.0, offset_label="+100s",
+                                            price_usd=0.2 if rug else 1.5, liquidity_usd=None, volume_usd=None)
+        rug_eval.compute_ground_truth(self.conn, now=2000.0)
+        report = rug_eval.eval_rules(self.conn)
+        self.assertEqual(report["n"], 2)
+        self.assertEqual(report["n_rug"], 1)
+        fees = report["rules"]["fees<2 SOL"]
+        self.assertEqual((fees["tp"], fees["fp"], fees["fn"], fees["tn"]), (1, 0, 0, 1))
+        self.assertAlmostEqual(fees["precision"], 1.0)
+        self.assertAlmostEqual(fees["recall"], 1.0)
+        top10 = report["rules"]["top10>=55%"]
+        self.assertEqual((top10["tp"], top10["fp"], top10["fn"], top10["tn"]), (0, 0, 1, 1))
+        txt = rug_eval.format_report(report)
+        self.assertIn("fees<2 SOL", txt)
+        self.assertIn("précision", txt)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -31,6 +31,8 @@ def main(argv=None) -> None:
     p_ah.add_argument("--db", default=None, help="base à lire (défaut: celle du .env ; ex: une copie .backup)")
     p_ah.add_argument("--limit", type=int, default=50)
     p_ah.add_argument("--hours", type=float, default=6.0, help="fenêtre des dernières décisions 12k$ à auditer")
+    p_er = sub.add_parser("eval-rugs", help="évalue chaque règle du filtre rug vs une vérité terrain indépendante (drawdown 15 min / dump créateur)")
+    p_er.add_argument("--db", default=None, help="base à lire (défaut: celle du .env ; ex: une copie .backup)")
     args = parser.parse_args(argv)
 
     settings = Settings.from_env()
@@ -182,6 +184,14 @@ def main(argv=None) -> None:
         rpc = SolanaRpcSource(settings.solana_rpc_urls, settings.pumpfun_program_id, settings.request_timeout_s)
         report = audit_holders.audit_holders(conn, rpc, limit=args.limit, hours=args.hours)
         print(audit_holders.format_report(report))
+    elif args.cmd == "eval-rugs":
+        from . import db, rug_eval
+
+        conn = db.connect(args.db or settings.database_path)
+        n = rug_eval.compute_ground_truth(conn)
+        report = rug_eval.eval_rules(conn)
+        print(rug_eval.format_report(report))
+        print(f"(vérité terrain calculée sur {n} coins)")
     elif args.cmd == "daily-check":
         from . import db
         from .daily_check import daily_check, format_report

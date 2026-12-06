@@ -76,6 +76,14 @@ CREATE TABLE IF NOT EXISTS labels (
     exit_ts REAL,
     pnl_pct REAL
 );
+CREATE TABLE IF NOT EXISTS rug_eval (
+    mint TEXT PRIMARY KEY,
+    t_decision REAL NOT NULL,
+    dd_15m REAL,
+    creator_pos REAL,
+    creator_sold_10m REAL,
+    rug_true INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS signals (
     mint TEXT NOT NULL,
     as_of REAL NOT NULL,
