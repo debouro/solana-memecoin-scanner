@@ -40,6 +40,12 @@ def run_labels(conn, settings) -> int:
         series = price_series_for(conn, mint)
         if t_dec is None or not series:
             continue
+        dec_row = conn.execute(
+            "SELECT enrich_ok FROM snapshots WHERE mint=? AND trigger=? ORDER BY ts LIMIT 1",
+            (mint, f"mcap_{int(threshold)}"),
+        ).fetchone()
+        if dec_row and dec_row[0] == 0:
+            continue  # enrichissement incomplet à la décision (erreur RPC fees/auth) : label exclu
         if db.gap_overlaps(conn, mint, created_at or 0.0, t_dec + settings.label_window_s):
             continue  # trou dans la fenêtre (création -> fin de la fenêtre d'étiquette) : exclu, jamais de label douteux
         res = labels.simulate_entry(

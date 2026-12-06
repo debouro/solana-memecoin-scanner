@@ -493,6 +493,70 @@ class TestWsTradeLoopFiltrageEtBatch(unittest.TestCase):
         n = asyncio.run(run())
         self.assertEqual(n, 1)  # commité SANS attendre la fin de connexion ni 100 événements
 
+    def test_velocity_filter_persists_across_restart(self):
+        # un coin qui a DÉJÀ atteint 6k$ (snapshot en base) ne repasse pas 'out' après un restart
+        import time
+        col, conn, journal = make_collector(FakeDex({}))
+        now = time.time()
+        db.insert_coin(conn, "V", "C", "C", "cr", now - 10000, curve_type="standard")
+        db.insert_snapshot(conn, mint="V", ts=now - 9000, trigger="mcap_6000",
+                           mcap_usd=6500.0, price_usd=0.00001, holders=None,
+                           top10_weight=None, creator_share=None)
+        col._reached_velocity = set()  # restart : mémoire vide
+        col._apply_velocity_filter("V", now, 5000.0)  # retombé sous 6k$, âge > 300 s
+        status = conn.execute("SELECT status FROM coins WHERE mint='V'").fetchone()[0]
+        self.assertEqual(status, "active")
+
+    def test_ws_trade_sets_is_creator(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        db.insert_coin(conn, "M", "N", "S", "CreatorX", 1.0)
+        col.handle_trade({"signature": "sigC", "mint": "M", "txType": "buy",
+                          "solAmount": 1.0, "tokenAmount": 10.0,
+                          "traderPublicKey": "CreatorX", "timestamp": 100.0})
+        row = conn.execute("SELECT is_creator FROM trades WHERE signature='sigC'").fetchone()
+        self.assertEqual(row[0], 1)
+
+    def test_rpc_backfill_completes_bundle_flag_of_ws_trade(self):
+        # RÉGRESSION : un trade arrivé d'abord par le WS (sans flags) doit voir son flag
+        # is_bundle complété quand le backfill RPC parse la transaction (upsert)
+        from memebot import txparse
+        from tests.test_txparse import make_tx, pump_ix
+        col, conn, journal = make_collector(FakeDex({}))
+        mint = "B1"
+        db.insert_coin(conn, mint, "B", "B", "cr", 1000.0, curve_type="standard")
+        db.insert_trade(conn, signature="sigB1", mint=mint, ts=1005.0, side="buy",
+                        sol_amount=1.0, token_amount=100.0, trader="T", is_bundle=0)  # via WS
+        col.rpc = FakeRpcPoll(curves={})
+        col.rpc.txs = {"sigB1": make_tx([
+            pump_ix(txparse.BUY_DISCRIMINATOR, 1_000_000, 100_000_000),
+            pump_ix(txparse.BUY_DISCRIMINATOR, 2_000_000, 200_000_000),  # 2 achats = bundle
+        ])}
+        col._ingest_sigs(mint, "cr", ["sigB1"], 1010.0, 10)
+        row = conn.execute("SELECT is_bundle FROM trades WHERE signature='sigB1'").fetchone()
+        self.assertEqual(row[0], 1)  # flag complété par le RPC malgré le doublon WS
+
+    def test_decision_backfill_walks_back_to_first_trades(self):
+        # RÉGRESSION : à la décision, on remonte l'historique (until) pour attraper les
+        # premiers trades (créateur/bundles), pas seulement les 50 plus récents
+        import time
+        from memebot import txparse
+        from tests.test_txparse import make_tx, pump_ix
+        col, conn, journal = make_collector(FakeDex({}))
+        mint = "H1"
+        db.insert_coin(conn, mint, "H", "H", "cr", 1000.0, curve_type="standard")
+        col.rpc = FakeRpcPoll(curves={})
+        col.DECISION_SIG_LIMIT = 2
+        col.rpc.sig_pages = {mint: {"__recent__": ["s3", "s2"], "s2": ["s1", "s0"]}}
+        col.rpc.txs = {s: make_tx([pump_ix(txparse.BUY_DISCRIMINATOR, 1_000_000, 100_000_000)])
+                       for s in ("s0", "s1", "s2", "s3")}
+        now = time.time()
+        for s in ("s0", "s1", "s2", "s3"):
+            col.rpc.txs[s]["blockTime"] = now - 10
+        n = col._backfill_mint_now(mint, "cr", now)
+        self.assertEqual(n, 4)
+        self.assertEqual(sorted(col.rpc.tx_calls), ["s0", "s1", "s2", "s3"])  # historique complet
+        self.assertEqual(db.get_meta(conn, f"tsig_{mint}"), "s0")  # curseur posé sur le plus ancien
+
 
 class TestRss(unittest.TestCase):
     def test_rss_mb_lit_proc(self):

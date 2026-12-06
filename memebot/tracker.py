@@ -44,6 +44,29 @@ class CoinTracker:
     def t_decision(self):
         return self._t_decision
 
+    def load_emitted(self, conn, mint) -> None:
+        """Recharge depuis la base les triggers déjà émis (restart, /maj, crash).
+
+        Sans ça, un coin déjà au-dessus de 12k$ réémettrait mcap_12000 avec
+        t_decision = heure du redémarrage -> rug-check/enrichissement refaits avec des
+        données postérieures au vrai franchissement (lookahead)."""
+        for label, ts in conn.execute(
+            "SELECT trigger, MIN(ts) FROM snapshots WHERE mint=? GROUP BY trigger", (mint,)
+        ).fetchall():
+            if label.startswith("mcap_"):
+                try:
+                    th = int(float(label[5:]))
+                except ValueError:
+                    continue
+                self._emitted_mcap.add(float(th))
+                if th == int(self.decision_threshold) and self._t_decision is None:
+                    self._t_decision = ts
+            elif label.startswith("+") and label.endswith("s"):
+                try:
+                    self._emitted_offsets.add(float(label[1:-1]))
+                except ValueError:
+                    pass
+
 
 class GapDetector:
     """Détecte les trous : plus de `threshold_s` entre deux cycles."""

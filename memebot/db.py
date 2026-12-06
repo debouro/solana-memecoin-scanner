@@ -46,7 +46,8 @@ CREATE TABLE IF NOT EXISTS snapshots (
     fees_paid_sol REAL,
     dust_wallet_pct REAL,
     mint_auth TEXT,
-    freeze_auth TEXT
+    freeze_auth TEXT,
+    enrich_ok INTEGER
 );
 CREATE TABLE IF NOT EXISTS gaps (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -140,7 +141,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "snapshots" in tables:
         snap_cols = {r[1] for r in conn.execute("PRAGMA table_info(snapshots)").fetchall()}
         for col, decl in (("fees_paid_sol", "REAL"), ("dust_wallet_pct", "REAL"),
-                          ("mint_auth", "TEXT"), ("freeze_auth", "TEXT")):
+                          ("mint_auth", "TEXT"), ("freeze_auth", "TEXT"),
+                          ("enrich_ok", "INTEGER")):
             if col not in snap_cols:
                 conn.execute(f"ALTER TABLE snapshots ADD COLUMN {col} {decl}")
 
@@ -189,12 +191,30 @@ def insert_trade(conn, *, signature, mint, ts, side, sol_amount, token_amount, t
     return cur.rowcount > 0
 
 
-def insert_snapshot(conn, *, mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress=None, fees_paid_sol=None, dust_wallet_pct=None, mint_auth=None, freeze_auth=None) -> None:
+def update_trade_flags(conn, *, signature, is_creator=None, is_bundle=None) -> None:
+    """Complète les flags d'un trade déjà inséré (INSERT OR IGNORE ne met pas à jour).
+
+    Sert au cas où le flux WS a inséré la signature en premier sans flags : quand le
+    backfill RPC parse la transaction, on réécrit is_creator/is_bundle (upsert)."""
+    sets, vals = [], []
+    if is_creator is not None:
+        sets.append("is_creator=?")
+        vals.append(int(is_creator))
+    if is_bundle is not None:
+        sets.append("is_bundle=?")
+        vals.append(int(is_bundle))
+    if sets:
+        conn.execute(
+            f"UPDATE trades SET {', '.join(sets)} WHERE signature=?", (*vals, signature)
+        )
+
+
+def insert_snapshot(conn, *, mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress=None, fees_paid_sol=None, dust_wallet_pct=None, mint_auth=None, freeze_auth=None, enrich_ok=None) -> None:
     # Convention auth : pubkey (base58) si l'autorité est active, "" si révoquée, None si inconnu.
     conn.execute(
-        "INSERT INTO snapshots(mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth),
+        "INSERT INTO snapshots(mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, enrich_ok) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, enrich_ok),
     )
     conn.commit()
 

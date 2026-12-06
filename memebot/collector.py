@@ -231,9 +231,11 @@ class Collector:
 
     def _tracker(self, mint) -> CoinTracker:
         if mint not in self.trackers:
-            self.trackers[mint] = CoinTracker(
+            t = CoinTracker(
                 self.s.mcap_thresholds_usd, self.s.snapshot_offsets_s, self.s.mcap_thresholds_usd[0]
             )
+            t.load_emitted(self.conn, mint)  # anti-lookahead : état déjà émis persisté en base
+            self.trackers[mint] = t
         return self.trackers[mint]
 
     def handle_new_token(self, event: dict) -> None:
@@ -273,6 +275,9 @@ class Collector:
         is_buy = event.get("isBuy")
         if is_buy is None:  # schéma réel subscribeTrade : txType "buy"/"sell", pas de isBuy
             is_buy = str(event.get("txType", "")).lower() == "buy"
+        crow = self.conn.execute("SELECT creator FROM coins WHERE mint=?", (mint,)).fetchone()
+        creator = crow[0] if crow else None
+        trader = event.get("traderPublicKey")
         inserted = db.insert_trade(
             self.conn,
             signature=signature,
@@ -281,7 +286,8 @@ class Collector:
             side="buy" if is_buy else "sell",
             sol_amount=event.get("solAmount"),
             token_amount=event.get("tokenAmount"),
-            trader=event.get("traderPublicKey"),
+            trader=trader,
+            is_creator=int(bool(creator) and trader == creator),  # flag créateur dès le WS
             commit=False,  # commit groupé par _flush_trades (borne la pression disque/mémoire)
         )
         if inserted and journal:
@@ -376,6 +382,13 @@ class Collector:
                 self.journal.append({"type": "trade_poll_error", "mint": mint, "error": str(exc), "ts": ts})
         enrich = self._enrich_at_decision(mint, ts, bc) if is_decision else (None, None, None, None)
         fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth = enrich
+        # enrich_ok=0 si l'enrichissement RPC a échoué (fees/auth None) -> le label de ce coin
+        # sera EXCLU de l'analyse (donnée incomplète, pas un coin "sain"). dust peut être None
+        # légitimement (pas de trades) : non bloquant.
+        enrich_ok = (
+            int(fees_paid_sol is not None and mint_auth is not None and freeze_auth is not None)
+            if is_decision else None
+        )
         for trigger in triggers:
             trows = self.conn.execute(
                 "SELECT trader, side, token_amount FROM trades WHERE mint=? AND ts<=?",
@@ -401,6 +414,7 @@ class Collector:
                 dust_wallet_pct=dust_wallet_pct if is_dec else None,
                 mint_auth=mint_auth if is_dec else None,
                 freeze_auth=freeze_auth if is_dec else None,
+                enrich_ok=enrich_ok if is_dec else None,
             )
             self.journal.append({"type": "snapshot", "mint": mint, "trigger": trigger.label,
                                  "mcap_usd": mcap_usd, "price_usd": price_usd, "ts": trigger.at_ts})
@@ -430,6 +444,13 @@ class Collector:
             self._reached_velocity.add(mint)
             return
         if mint in self._reached_velocity:
+            return
+        # persistant via snapshots (survit aux redémarrages, comme l'éligibilité du backfill) :
+        # un coin qui a DÉJÀ atteint 6k$ ne doit pas repasser 'out' après un restart
+        if self.conn.execute(
+            "SELECT 1 FROM snapshots WHERE mint=? AND mcap_usd>=? LIMIT 1", (mint, mcap_goal)
+        ).fetchone():
+            self._reached_velocity.add(mint)
             return
         if ts - created_at >= getattr(self.s, "velocity_window_s", 300.0):
             db.set_status(self.conn, mint, "out")
@@ -842,7 +863,8 @@ class Collector:
     # trades 6k->12k$ au moment de la décision. Budget : 1 getSignaturesForAddress + <= 50 getTransaction,
     # routé sur alchemy (Helius free 1M/mo réservé au polling).
     DECISION_SIG_LIMIT = 50
-    DECISION_TX_BUDGET = 50
+    DECISION_SIG_PAGES = 4     # pages remontées en arrière (until) à la décision
+    DECISION_TX_BUDGET = 100   # getTransaction max à la décision (achat créateur/bundles inclus)
 
     async def _trades_loop(self) -> None:
         """Backfill des trades on-chain en tâche séparée (le flux WS couvre le live).
@@ -859,18 +881,36 @@ class Collector:
                 self.journal.append({"type": "trade_loop_error", "error": str(exc), "ts": time.time()})
 
     def _backfill_mint_now(self, mint, creator, ts) -> int:
-        """Backfill immédiat d'un coin (1 getSignaturesForAddress + <= DECISION_TX_BUDGET
-        getTransaction, sur alchemy) — appelé au franchissement du seuil de décision."""
-        sigs = self.rpc.recent_signatures(mint, limit=self.DECISION_SIG_LIMIT, prefer="alchemy")
-        new_sigs = [
-            s for s in sigs
-            if not self.conn.execute(
-                "SELECT 1 FROM trades WHERE signature=? AND mint=?", (s, mint)
-            ).fetchone()
-        ]
-        n = self._ingest_sigs(mint, creator, new_sigs, ts, self.DECISION_TX_BUDGET, prefer="alchemy")
+        """Backfill immédiat d'un coin AU franchissement du seuil de décision.
+
+        On remonte l'historique (pagination `until`, DECISION_SIG_PAGES pages) pour attraper
+        aussi les PREMIERS trades (achat créateur, bundles) : recent_signatures renvoie les
+        signatures de la plus récente à la plus ancienne, prendre seulement la 1re page
+        manquerait le début de l'historique. Budget : <= DECISION_TX_BUDGET getTransaction,
+        routé sur alchemy (Helius free réservé au polling)."""
+        inserted = 0
+        until = None
+        for _ in range(self.DECISION_SIG_PAGES):
+            sigs = self.rpc.recent_signatures(mint, limit=self.DECISION_SIG_LIMIT, until=until, prefer="alchemy")
+            if not sigs:
+                break
+            new_sigs = [
+                s for s in sigs
+                if not self.conn.execute(
+                    "SELECT 1 FROM trades WHERE signature=? AND mint=?", (s, mint)
+                ).fetchone()
+            ]
+            remaining = self.DECISION_TX_BUDGET - inserted
+            if remaining <= 0:
+                break
+            inserted += self._ingest_sigs(mint, creator, new_sigs, ts, remaining, prefer="alchemy")
+            if len(sigs) < self.DECISION_SIG_LIMIT:  # page partielle = début d'historique atteint
+                db.set_meta(self.conn, f"tsigdone_{mint}", "1")
+                break
+            until = sigs[-1]
+            db.set_meta(self.conn, f"tsig_{mint}", until)  # le backfill périodique continue d'ici
         self.conn.commit()
-        return n
+        return inserted
 
     def _ingest_sigs(self, mint, creator, sigs, ts, budget, prefer="helius") -> int:
         """Télécharge et insère les trades des signatures `sigs` (max `budget` getTransaction)."""
@@ -898,6 +938,12 @@ class Collector:
                     is_bundle=int(t["is_bundle"]), commit=False,  # 1 commit par sweep
                 ):
                     inserted += 1
+                # upsert des flags : si le WS a inséré la signature en premier (sans flags),
+                # le parse RPC complète is_creator/is_bundle (détection bundle non masquée)
+                db.update_trade_flags(
+                    self.conn, signature=sig,
+                    is_creator=int(t["trader"] == creator), is_bundle=int(t["is_bundle"]),
+                )
         return inserted
 
     def _poll_trades(self, ts: float) -> None:

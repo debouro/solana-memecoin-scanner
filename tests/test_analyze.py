@@ -115,6 +115,25 @@ class TestAnalyzePipeline(unittest.TestCase):
         self.assertEqual(analyze.run_labels(self.conn, self.settings), 0)
         self.assertEqual(analyze.run_signals(self.conn, self.settings), 0)
 
+    def test_enrich_incomplete_decision_excluded_from_labels(self):
+        # enrich_ok=0 (erreur RPC fees/auth à la décision) -> PAS de label : un coin mal enrichi
+        # n'est pas un coin "sain", son étiquette serait biaisée
+        db.insert_coin(self.conn, "MintE", "E", "E", "C", 900.0, curve_type="standard")
+        db.insert_snapshot(self.conn, mint="MintE", ts=1000.0, trigger="mcap_12000",
+                           mcap_usd=12000.0, price_usd=1.0, holders=None,
+                           top10_weight=None, creator_share=None, enrich_ok=0)
+        db.insert_post_migration_price(self.conn, mint="MintE", ts=1100.0, offset_label="+60s",
+                                        price_usd=2.5, liquidity_usd=None, volume_usd=None)
+        self.assertEqual(analyze.run_labels(self.conn, self.settings), 0)
+        # contrôle : enrich_ok=1 (ou NULL, vieilles bases) -> label présent
+        db.insert_coin(self.conn, "MintF", "F", "F", "C", 900.0, curve_type="standard")
+        db.insert_snapshot(self.conn, mint="MintF", ts=1000.0, trigger="mcap_12000",
+                           mcap_usd=12000.0, price_usd=1.0, holders=None,
+                           top10_weight=None, creator_share=None, enrich_ok=1)
+        db.insert_post_migration_price(self.conn, mint="MintF", ts=1100.0, offset_label="+60s",
+                                        price_usd=2.5, liquidity_usd=None, volume_usd=None)
+        self.assertEqual(analyze.run_labels(self.conn, self.settings), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
