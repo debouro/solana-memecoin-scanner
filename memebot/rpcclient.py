@@ -67,8 +67,16 @@ class RpcClient:
                 last_exc = RpcError(f"HTTP {r.status_code} depuis {url}")
                 time.sleep(0.3 * (2 ** attempt))
                 continue
-            r.raise_for_status()
-            data = r.json()
+            try:
+                r.raise_for_status()
+                data = r.json()
+            except Exception as exc:
+                # 4xx (403 / page HTML de blocage IP) ou corps non-JSON (réponse vide) :
+                # on NE fait pas échouer l'appel — on essaie l'endpoint suivant.
+                last_exc = exc if isinstance(exc, RpcError) else RpcError(
+                    f"{method}: réponse invalide depuis {url}: {exc}")
+                time.sleep(0.3 * (2 ** attempt))
+                continue
             if "error" in data:
                 raise RpcError(f"{method}: {data['error'].get('message')}")
             return data["result"]

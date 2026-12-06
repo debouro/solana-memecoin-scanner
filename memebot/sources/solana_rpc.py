@@ -93,13 +93,17 @@ class SolanaRpcSource:
 
         1 seul getAccountInfo sur le compte du mint (coût ~1 crédit) — appelé uniquement
         au franchissement du seuil de décision. Lève ValueError si le compte n'est pas
-        un SPL Mint (owner inattendu)."""
-        from ..bonding import SPL_TOKEN_PROGRAM_ID, parse_mint_authorities
+        un Mint (owner inattendu).
+        Les mints pump.fun sont en TOKEN-2022 (TokenzQd...) : le layout de base du Mint
+        (mint_authority/supply/decimals/is_initialized/freeze_authority sur les 82
+        premiers octets) est identique au SPL Token, extensions ajoutées après —
+        parse_mint_authorities fonctionne donc pour les deux programmes."""
+        from ..bonding import SPL_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID, parse_mint_authorities
         result = self._post("getAccountInfo", [mint, {"encoding": "base64"}], prefer="alchemy")
         value = result.get("value")
         if not value:
             raise ValueError(f"compte mint inexistant: {mint}")
-        if value.get("owner") != SPL_TOKEN_PROGRAM_ID:
+        if value.get("owner") not in (SPL_TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID):
             raise ValueError(f"owner inattendu pour le mint {mint}: {value.get('owner')}")
         return parse_mint_authorities(base64.b64decode(value["data"][0]))
 

@@ -108,6 +108,30 @@ class TestRpcClient(unittest.TestCase):
             self.assertEqual(client.post("m", []), {"ok": True})
         self.assertEqual(session.n, 2)
 
+    def test_http_403_retried_on_other_url(self):
+        # RÉGRESSION : un 403 (blocage IP, page HTML) ne devait pas faire échouer
+        # l'appel alors qu'un autre endpoint aurait répondu
+        session = FakeSession([FakeResponse(403), FakeResponse(200)])
+        client = fast_client(session)
+        with mock.patch.object(rpcclient.time, "sleep"):
+            result = client.post("getTransaction", ["sig"])
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(session.calls, ["https://a", "https://b"])
+
+    def test_non_json_body_retried_on_other_url(self):
+        # RÉGRESSION : corps non-JSON (réponse vide / HTML) -> retry endpoint suivant
+        # (c'est l'erreur "Expecting value: line 1 column 1 (char 0)" vue en prod)
+        class HtmlResponse(FakeResponse):
+            def json(self):
+                raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+        session = FakeSession([HtmlResponse(200), FakeResponse(200)])
+        client = fast_client(session)
+        with mock.patch.object(rpcclient.time, "sleep"):
+            result = client.post("getSignaturesForAddress", ["x"])
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(len(session.calls), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
