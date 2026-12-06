@@ -25,7 +25,12 @@ class FakeRpc:
         return self.curve_raw
 
     def bonding_curve_address(self, mint):
-        return "curve-" + mint
+        # vraie dérivation PDA (sinon l'ATA du curve n'est pas dérivable dans les tests)
+        from solders.pubkey import Pubkey
+        return str(Pubkey.find_program_address(
+            [b"bonding-curve", bytes(Pubkey.from_string(mint))],
+            Pubkey.from_string("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"),
+        )[0])
 
     def get_token_largest_accounts(self, mint, limit=20, prefer=None):
         return self.accounts.get(mint, [])[:limit]
@@ -39,7 +44,11 @@ class TestChainHolderStats(unittest.TestCase):
         supply = 1_000_000_000_000_000  # 1e9 tokens en raw (6 décimales)
         rtr = 800_000_000_000_000        # 800M raw invendus dans la curve -> vendus = 200M raw
         raw = make_curve(1_073_000_000_000_000, 30_000_000_000, rtr, 0, supply)
-        accounts = ([{"address": f"curve-{MINT}", "amount_raw": rtr}]
+        # la supply invendue est détenue par l'ATA du PDA curve (pas par le PDA lui-même)
+        curve_pda = FakeRpc(None, {}, {}).bonding_curve_address(MINT)
+        curve_ata = bonding.token_account_address(curve_pda, MINT)
+        accounts = ([{"address": curve_ata, "amount_raw": rtr},
+                     {"address": curve_pda, "amount_raw": 0}]
                     + [{"address": f"w{i}", "amount_raw": (20 - i) * 1_000_000_000_000} for i in range(12)])
         # top10 hors curve = w0..w9 = 20+19+...+11 = 155M raw ; vendus = 200M raw -> 0.775
         creator_ata = bonding.token_account_address(CREATOR, MINT)
@@ -54,7 +63,9 @@ class TestChainHolderStats(unittest.TestCase):
         from memebot.rpcclient import RpcError
         supply = 1_000_000_000_000_000
         raw = make_curve(1_073_000_000_000_000, 30_000_000_000, 800_000_000_000_000, 0, supply)
-        accounts = [{"address": f"curve-{MINT}", "amount_raw": 800_000_000_000_000},
+        curve_pda = FakeRpc(None, {}, {}).bonding_curve_address(MINT)
+        curve_ata = bonding.token_account_address(curve_pda, MINT)
+        accounts = [{"address": curve_ata, "amount_raw": 800_000_000_000_000},
                     {"address": "w0", "amount_raw": 200_000_000_000_000}]
 
         class RpcNoAta(FakeRpc):
@@ -101,7 +112,9 @@ class TestAuditHolders(unittest.TestCase):
         supply = 1_000_000_000_000_000
         rtr = 800_000_000_000_000
         raw = make_curve(1_073_000_000_000_000, 30_000_000_000, rtr, 0, supply)
-        accounts = [{"address": f"curve-{MINT_A}", "amount_raw": rtr},
+        curve_pda = FakeRpc(None, {}, {}).bonding_curve_address(MINT_A)
+        curve_ata = bonding.token_account_address(curve_pda, MINT_A)
+        accounts = [{"address": curve_ata, "amount_raw": rtr},
                     {"address": "ataC", "amount_raw": 100_000_000_000_000},   # 100M
                     {"address": "ataW", "amount_raw": 100_000_000_000_000}]   # 100M -> top10=1.0
         ata_c = bonding.token_account_address(CR_A, MINT_A)

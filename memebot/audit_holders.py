@@ -38,9 +38,13 @@ def chain_holder_stats(rpc, mint: str, creator: str | None) -> dict:
     sold = bc.token_total_supply - bc.real_token_reserves  # tokens effectivement vendus
     if sold <= 0:
         return {"top10_weight": None, "creator_share": None, "error": "rien de vendu / migré"}
+    # Le PDA de la bonding curve est le mint authority ; la supply INVENDUE est détenue par
+    # son ATA (compte token), pas par le PDA lui-même -> exclure les DEUX, sinon top10 > 1.
     curve_addr = rpc.bonding_curve_address(mint)
+    curve_ata = bonding.token_account_address(curve_addr, mint)
+    excluded = {curve_addr, curve_ata}
     accs = [a for a in rpc.get_token_largest_accounts(mint, limit=20)
-            if a["address"] and a["address"] != curve_addr]
+            if a["address"] and a["address"] not in excluded]
     if not accs:
         return {"top10_weight": None, "creator_share": None, "error": "aucun compte"}
     amounts = sorted((a["amount_raw"] for a in accs), reverse=True)
