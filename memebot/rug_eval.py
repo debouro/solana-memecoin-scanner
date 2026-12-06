@@ -69,14 +69,14 @@ def compute_ground_truth(conn, now=None) -> int:
             for trader, side, amt in conn.execute(
                 "SELECT trader, side, token_amount FROM trades WHERE mint=? AND ts<=?", (mint, t_dec)
             ).fetchall():
-                if trader == creator:
+                if trader == creator and amt is not None:  # amt NULL = événement WS incomplet
                     cpos += amt if side == "buy" else -amt
             cpos = max(0.0, cpos)
             for side, amt in conn.execute(
                 "SELECT side, token_amount FROM trades WHERE mint=? AND trader=? AND ts>? AND ts<=?",
                 (mint, creator, t_dec, t_dec + CREATOR_DUMP_S),
             ).fetchall():
-                if side == "sell":
+                if side == "sell" and amt is not None:
                     csold += amt
         dump = cpos > 0 and csold >= CREATOR_DUMP_PCT * cpos
         rug_true = 1 if (dd >= DD_RUG_PCT or dump) else 0

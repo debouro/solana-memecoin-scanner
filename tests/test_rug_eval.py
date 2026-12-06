@@ -53,6 +53,18 @@ class TestGroundTruth(unittest.TestCase):
         self.assertAlmostEqual(row[1], 600.0)
         self.assertEqual(row[2], 1)
 
+    def test_none_token_amount_does_not_crash(self):
+        # RÉGRESSION : un trade WS incomplet (token_amount NULL) ne doit pas faire planter
+        self._coin(MINT)
+        db.insert_trade(self.conn, signature="x1", mint=MINT, ts=950.0, side="buy",
+                        sol_amount=1.0, token_amount=None, trader=CREATOR)
+        db.insert_trade(self.conn, signature="x2", mint=MINT, ts=1100.0, side="sell",
+                        sol_amount=0.5, token_amount=None, trader=CREATOR)
+        n = rug_eval.compute_ground_truth(self.conn, now=2000.0)
+        self.assertEqual(n, 1)
+        row = self.conn.execute("SELECT rug_true FROM rug_eval WHERE mint=?", (MINT,)).fetchone()
+        self.assertEqual(row[0], 0)
+
     def test_healthy_coin_not_rug(self):
         self._coin(MINT)
         db.insert_post_migration_price(self.conn, mint=MINT, ts=1100.0, offset_label="+100s",
