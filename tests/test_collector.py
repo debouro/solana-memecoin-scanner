@@ -791,8 +791,9 @@ class TestPollActive(unittest.TestCase):
         self.assertNotIn("MIG", col.rpc.sig_mints)
         self.assertEqual(sorted(col.rpc.sig_mints), ["NEW", "OLD_HOT"])
 
-    def test_poll_trades_freshest_first(self):
-        # avec un seul coin sondé par sweep, c'est le PLUS RÉCENT qui doit passer (tri DESC)
+    def test_poll_trades_closest_to_12k_first(self):
+        # avec un seul coin sondé par sweep, c'est celui le PLUS PROCHE du seuil de décision
+        # (12k$) qui doit passer en premier -> fenêtre 6k->12k$ couverte dans le cycle courant
         import time
         col, conn, journal = make_collector(FakeDex({}))
         col.rpc = FakeRpcPoll(curves={})
@@ -800,13 +801,26 @@ class TestPollActive(unittest.TestCase):
         db.insert_coin(conn, "OLD", "C", "C", "cr", now - 10000)
         db.insert_snapshot(conn, mint="OLD", ts=now - 60, trigger="mcap_12000",
                            mcap_usd=12500.0, price_usd=0.00001, holders=50,
-                           top10_weight=0.2, creator_share=0.03)  # chaud via snapshot
+                           top10_weight=0.2, creator_share=0.03)  # chaud via snapshot, mcap 12.5k
         db.insert_coin(conn, "NEW", "C", "C", "cr", now - 60)
         col._last_mcap["OLD"] = 9000.0
         col._last_mcap["NEW"] = 9000.0
         col.TRADE_COINS_PER_CYCLE = 1
         col._poll_trades(now)
-        self.assertEqual(col.rpc.sig_mints, ["NEW"])
+        self.assertEqual(col.rpc.sig_mints, ["OLD"])  # 12.5k > 9k -> OLD d'abord
+        # si le coin récent est plus proche du seuil, c'est lui qui passe
+        col2, conn2, _ = make_collector(FakeDex({}))
+        col2.rpc = FakeRpcPoll(curves={})
+        db.insert_coin(conn2, "OLD2", "C", "C", "cr", now - 10000)
+        db.insert_snapshot(conn2, mint="OLD2", ts=now - 60, trigger="mcap_12000",
+                           mcap_usd=7000.0, price_usd=0.00001, holders=50,
+                           top10_weight=0.2, creator_share=0.03)
+        db.insert_coin(conn2, "NEW2", "C", "C", "cr", now - 60)
+        col2._last_mcap["OLD2"] = 7000.0
+        col2._last_mcap["NEW2"] = 11500.0
+        col2.TRADE_COINS_PER_CYCLE = 1
+        col2._poll_trades(now)
+        self.assertEqual(col2.rpc.sig_mints, ["NEW2"])
 
     def test_poll_trades_walks_back_history_with_until_cursor(self):
         # régression perte de trades de lancement : même sondé tard, on remonte l'historique (until)

@@ -902,6 +902,16 @@ class Collector:
         ]
         if not rows:
             return
+        # Priorité backfill : les coins les PLUS PROCHES du seuil de décision (12k$) d'abord.
+        # Le flux WS trades PumpPortal (free) est quasi muet (~1 event/min + read-timeouts),
+        # donc le backfill est le filet principal : un coin qui franchit 6k$->12k$ vite doit être
+        # sondé DANS le cycle courant, pas après les vieux coins froids.
+        mints = [r[0] for r in rows]
+        q = ",".join("?" * len(mints))
+        best = dict(self.conn.execute(
+            f"SELECT mint, MAX(mcap_usd) FROM snapshots WHERE mint IN ({q}) GROUP BY mint", mints
+        ).fetchall())
+        rows.sort(key=lambda r: -max(self._last_mcap.get(r[0]) or 0.0, best.get(r[0]) or 0.0))
         start = self._trade_cycle % len(rows)
         self._trade_cycle += 1
         subset = (rows[start:] + rows[:start])[: self.TRADE_COINS_PER_CYCLE]
