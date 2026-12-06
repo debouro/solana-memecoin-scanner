@@ -78,6 +78,14 @@ class TestChainHolderStats(unittest.TestCase):
         self.assertIsNone(stats["error"])
         self.assertAlmostEqual(stats["top10_weight"], 1.0, places=9)
 
+    def test_complete_curve_skipped(self):
+        # courbe migrée (complete=True) : le pool DEX détient la supply -> stats illisibles, on saute
+        raw = make_curve(0, 0, 0, 0, 1_000_000_000_000_000, complete=1)
+        rpc = FakeRpc(raw, {MINT: []}, {})
+        stats = audit_holders.chain_holder_stats(rpc, MINT, CREATOR)
+        self.assertIsNone(stats["top10_weight"])
+        self.assertIn("complete", stats["error"])
+
     def test_ata_derivation_deterministic(self):
         a1 = bonding.token_account_address(CREATOR, MINT)
         a2 = bonding.token_account_address(CREATOR, MINT)

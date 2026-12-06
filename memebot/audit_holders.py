@@ -35,9 +35,13 @@ def chain_holder_stats(rpc, mint: str, creator: str | None) -> dict:
     if not raw:
         return {"top10_weight": None, "creator_share": None, "error": "courbe illisible"}
     bc = bonding.parse_bonding_curve(raw)
+    if bc.complete:
+        # courbe migrée : la supply invendue a été versée dans le pool DEX (PumpSwap/Raydium),
+        # le plus gros compte = le pool -> les parts ne veulent plus rien dire pour un rug à 12k$
+        return {"top10_weight": None, "creator_share": None, "error": "courbe complete (migre)"}
     sold = bc.token_total_supply - bc.real_token_reserves  # tokens effectivement vendus
     if sold <= 0:
-        return {"top10_weight": None, "creator_share": None, "error": "rien de vendu / migré"}
+        return {"top10_weight": None, "creator_share": None, "error": "rien de vendu"}
     # Le PDA de la bonding curve est le mint authority ; la supply INVENDUE est détenue par
     # son ATA (compte token), pas par le PDA lui-même -> exclure les DEUX, sinon top10 > 1.
     curve_addr = rpc.bonding_curve_address(mint)
