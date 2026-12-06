@@ -610,6 +610,46 @@ class TestWsTradeLoopFiltrageEtBatch(unittest.TestCase):
         self.assertAlmostEqual(row[1], 0.2, places=9)   # 40/200
 
 
+class TestMaybeAlertRugSuppression(unittest.TestCase):
+    MINT = "So11111111111111111111111111111111111111112"
+
+    def _col_with_capture(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        sent = []
+        col._alert_sender = lambda: (lambda m, text, buttons: sent.append((m, text)))
+        col.s.allow_unvalidated_alerts = True
+        return col, conn, journal, sent
+
+    def _dec_snapshot(self, conn, mint):
+        db.insert_snapshot(conn, mint=mint, ts=2000.0, trigger="mcap_12000", mcap_usd=12000.0,
+                           price_usd=1.0, holders=None, top10_weight=None, creator_share=None)
+
+    def test_rug_coin_gets_no_banger_alert(self):
+        # RÉGRESSION : un coin flagué rug à 12k$ ne doit PAS recevoir l'alerte Banger,
+        # seulement une courte notice 🚫 avec les raisons
+        col, conn, journal, sent = self._col_with_capture()
+        col.s.telegram_bot_token = "fake-token"  # sinon la notice 🚫 n'est pas envoyée
+        db.insert_coin(conn, self.MINT, "R", "R", "cr", 1000.0, curve_type="standard")
+        db.set_status(conn, self.MINT, "rug")
+        db.set_meta(conn, f"rug_reasons_{self.MINT}", "fees=0.50SOL,bundle x2")
+        self._dec_snapshot(conn, self.MINT)
+        col._maybe_alert(self.MINT, 2000.0, 12000.0, [SimpleNamespace(label="mcap_12000")])
+        self.assertTrue(any(e.get("type") == "alert_suppressed_rug" for e in journal.events))
+        self.assertEqual(len(sent), 1)
+        self.assertIn("Rug détecté", sent[0][1])
+        self.assertIn("fees=0.50SOL", sent[0][1])
+        self.assertNotIn("Banger Alert", sent[0][1])
+
+    def test_non_rug_coin_gets_banger_alert(self):
+        col, conn, journal, sent = self._col_with_capture()
+        db.insert_coin(conn, self.MINT, "G", "G", "cr", 1000.0, curve_type="standard")
+        self._dec_snapshot(conn, self.MINT)
+        col._maybe_alert(self.MINT, 2000.0, 12000.0, [SimpleNamespace(label="mcap_12000")])
+        self.assertFalse(any(e.get("type") == "alert_suppressed_rug" for e in journal.events))
+        self.assertEqual(len(sent), 1)
+        self.assertIn("Banger Alert", sent[0][1])
+
+
 class TestRss(unittest.TestCase):
     def test_rss_mb_lit_proc(self):
         from memebot.collector import _rss_mb

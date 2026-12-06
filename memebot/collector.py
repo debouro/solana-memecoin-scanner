@@ -423,7 +423,9 @@ class Collector:
         if is_decision:
             self._rug_check_at_decision(mint, ts, triggers, fees_paid_sol=fees_paid_sol,
                                          dust_wallet_pct=dust_wallet_pct,
-                                         mint_auth=mint_auth, freeze_auth=freeze_auth)
+                                         mint_auth=mint_auth, freeze_auth=freeze_auth,
+                                         top10_weight_chain=(chain or {}).get("top10_weight"),
+                                         creator_share_chain=(chain or {}).get("creator_share"))
             self._maybe_alert(mint, ts, mcap_usd, triggers)
         if mcap_usd is not None:
             for alert_id in watch.fire_due(self.conn, mint, mcap_usd, ts, self._watch_sender()):
@@ -509,7 +511,8 @@ class Collector:
 
     def _rug_check_at_decision(self, mint: str, ts: float, triggers,
                                fees_paid_sol=None, dust_wallet_pct=None,
-                               mint_auth=None, freeze_auth=None) -> None:
+                               mint_auth=None, freeze_auth=None,
+                               top10_weight_chain=None, creator_share_chain=None) -> None:
         """Au franchissement du seuil de décision (12k$) : rug-check avec les signaux
         connus à t_décision (holder stats depuis les trades + bundles). Si rug ->
         status='rug' (exclu des labels, plus sondé). Les champs enrichis (fees, dust)
@@ -535,9 +538,13 @@ class Collector:
         bundle_buys = self.conn.execute(
             "SELECT COUNT(*) FROM trades WHERE mint=? AND ts<=? AND is_bundle=1", (mint, ts)
         ).fetchone()[0]
+        # Priorité aux stats ON-CHAIN (lues au même instant t), repli sur les stats trades :
+        # top10/creator_share issues des trades dépendent de la complétude de l'historique.
+        top10 = top10_weight_chain if top10_weight_chain is not None else hstats.get("top10_weight")
+        creator_share = creator_share_chain if creator_share_chain is not None else hstats.get("creator_share")
         is_rug, reasons = rug_mod.is_rug(
-            creator_share=hstats.get("creator_share"),
-            top10_weight=hstats.get("top10_weight"),
+            creator_share=creator_share,
+            top10_weight=top10,
             fees_paid_sol=fees_paid_sol,
             dust_wallet_pct=dust_wallet_pct,
             mint_auth=mint_auth,
@@ -547,6 +554,7 @@ class Collector:
         )
         if is_rug:
             db.set_status(self.conn, mint, "rug")
+            db.set_meta(self.conn, f"rug_reasons_{mint}", ",".join(reasons))  # pour la notice alerte
             self.journal.append({"type": "rug_flagged", "mint": mint, "reasons": reasons, "ts": ts})
 
     def _notify_owner(self, text: str) -> None:
@@ -638,10 +646,26 @@ class Collector:
 
     def _maybe_alert(self, mint, ts, mcap_usd, triggers) -> None:
         row = self.conn.execute(
-            "SELECT name, symbol, created_at FROM coins WHERE mint=?", (mint,)
+            "SELECT name, symbol, created_at, status FROM coins WHERE mint=?", (mint,)
         ).fetchone()
+        # Coin déjà flagué rug à la décision -> PAS d'alerte Banger : une courte notice 🚫 à la place.
+        if row and row[3] == "rug":
+            reasons = db.get_meta(self.conn, f"rug_reasons_{mint}") or "?"
+            self.journal.append({"type": "alert_suppressed_rug", "mint": mint, "reasons": reasons, "ts": ts})
+            try:
+                from .notify import send_telegram_message
+                token = self.s.telegram_bot_token
+                if token:
+                    text = ("🚫 <b>Rug détecté à 12k$</b> — alerte Banger supprimée\n"
+                            f"<code>{mint}</code>\nRaisons : {reasons}\n"
+                            "PAPER - non validé — aucun ordre passé.")
+                    send = self._alert_sender()
+                    send(mint, text, [])
+            except Exception as exc:
+                self.journal.append({"type": "alert_error", "mint": mint, "error": str(exc), "ts": ts})
+            return
         snaps = self.conn.execute(
-            "SELECT mcap_usd, holders, top10_weight, creator_share, ts, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth "
+            "SELECT mcap_usd, holders, top10_weight, creator_share, ts, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, top10_weight_chain, creator_share_chain "
             "FROM snapshots WHERE mint=? ORDER BY ts DESC LIMIT 2",
             (mint,),
         ).fetchall()
@@ -653,7 +677,7 @@ class Collector:
             dt_min = (snaps[0][4] - snaps[1][4]) / 60.0
             if dt_min > 0:
                 velocity_usd_min = (snaps[0][0] - snaps[1][0]) / dt_min
-        last = snaps[0] if snaps else (None,) * 9
+        last = snaps[0] if snaps else (None,) * 11
         threshold = self.s.mcap_thresholds_usd[0]
         info = {
             "name": row[0] if row else None,
@@ -671,8 +695,11 @@ class Collector:
             "zone_mcap_usd": threshold,
             "velocity_usd_min": velocity_usd_min,
             "holders": last[1],
-            "top10_pct": (last[2] * 100) if last[2] is not None else None,
-            "creator_share_pct": (last[3] * 100) if last[3] is not None else None,
+            # priorité aux valeurs on-chain (même instant), repli sur les stats trades
+            "top10_pct": ((last[9] if last[9] is not None else last[2]) * 100)
+                         if (last[9] is not None or last[2] is not None) else None,
+            "creator_share_pct": ((last[10] if last[10] is not None else last[3]) * 100)
+                                 if (last[10] is not None or last[3] is not None) else None,
             "bundles_count": bundles,
             "fees_paid_sol": last[5],
             "dust_wallet_pct": (last[6] * 100) if last[6] is not None else None,
