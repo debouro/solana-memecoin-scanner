@@ -299,7 +299,15 @@ class FakeRpcPoll:
         self.tx_calls = []
 
     def bonding_curve_address(self, mint):
-        return "curve-" + mint
+        # vraie dérivation PDA si le mint est un pubkey valide, sinon fallback lisible
+        try:
+            from solders.pubkey import Pubkey
+            return str(Pubkey.find_program_address(
+                [b"bonding-curve", bytes(Pubkey.from_string(mint))],
+                Pubkey.from_string("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"),
+            )[0])
+        except Exception:
+            return "curve-" + mint
 
     def get_account_lamports(self, addr):
         return getattr(self, "lamports", None)
@@ -327,6 +335,18 @@ class FakeRpcPoll:
     def get_transaction(self, sig, prefer=None):
         self.tx_calls.append(sig)
         return getattr(self, "txs", {}).get(sig)  # None par défaut : rien d'inséré, appel tracé
+
+    def get_bonding_curve(self, mint):
+        return self.curves.get(mint)
+
+    def get_account_owner(self, addr, prefer=None):
+        return getattr(self, "mint_owner", bonding.TOKEN_2022_PROGRAM_ID)
+
+    def get_token_largest_accounts(self, mint, limit=20, prefer=None):
+        return getattr(self, "largest_accounts", {}).get(mint, [])[:limit]
+
+    def get_token_account_balance(self, ata, prefer=None):
+        return getattr(self, "ata_balances", {}).get(ata, 0)
 
 
 class TestFetchCurvesRobust(unittest.TestCase):
@@ -556,6 +576,38 @@ class TestWsTradeLoopFiltrageEtBatch(unittest.TestCase):
         self.assertEqual(n, 4)
         self.assertEqual(sorted(col.rpc.tx_calls), ["s0", "s1", "s2", "s3"])  # historique complet
         self.assertEqual(db.get_meta(conn, f"tsig_{mint}"), "s0")  # curseur posé sur le plus ancien
+
+    def test_decision_stores_chain_holder_stats(self):
+        # à la décision 12k$, les stats holders on-chain (même instant) sont stockées dans le snapshot
+        import time
+        col, conn, journal = make_collector(FakeDex({}))
+        mint = "So11111111111111111111111111111111111111112"  # pubkey valide (dérivation ATA)
+        creator = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"  # pubkey valide
+        db.insert_coin(conn, mint, "C", "C", creator, 1000.0, curve_type="standard")
+        col.rpc = FakeRpcPoll(curves={})
+        col.rpc.mint_owner = bonding.TOKEN_2022_PROGRAM_ID
+        rtr = 800_000_000_000_000
+        col.rpc.curves[mint] = make_account(1_073_000_000_000_000, 30_000_000_000, rtr, 0,
+                                            bonding.STANDARD_SUPPLY_RAW)
+        curve_pda = col.rpc.bonding_curve_address(mint)
+        curve_ata = bonding.token_account_address(curve_pda, mint, bonding.TOKEN_2022_PROGRAM_ID)
+        creator_ata = bonding.token_account_address(creator, mint, bonding.TOKEN_2022_PROGRAM_ID)
+        col.rpc.largest_accounts = {mint: [
+            {"address": curve_ata, "amount_raw": rtr},
+            {"address": "w0", "amount_raw": 150_000_000_000_000},
+            {"address": "w1", "amount_raw": 50_000_000_000_000},
+        ]}
+        col.rpc.ata_balances = {creator_ata: 40_000_000_000_000}  # 40/200 = 0.2
+        col.dexscreener = FakeDex({mint: 13000.0})
+        raw = make_account(3_300_000_000_000, 30_000_000_000, 0, 0, bonding.STANDARD_SUPPLY_RAW)
+        col.process_coin(mint, time.time(), raw, dex_fallback=True)
+        row = conn.execute(
+            "SELECT top10_weight_chain, creator_share_chain FROM snapshots "
+            "WHERE mint=? AND trigger='mcap_12000'", (mint,)
+        ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertAlmostEqual(row[0], 1.0, places=9)   # (150+50)/200
+        self.assertAlmostEqual(row[1], 0.2, places=9)   # 40/200
 
 
 class TestRss(unittest.TestCase):

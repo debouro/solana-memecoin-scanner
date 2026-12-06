@@ -106,10 +106,21 @@ def audit_holders(conn, rpc, limit: int = 50, hours: float = 6.0, now: float | N
             [{"trader": r[0], "side": r[1], "token_amount": r[2], "is_creator": r[3]} for r in trows],
             creator=creator,
         )
-        try:
-            cstats = chain_holder_stats(rpc, mint, creator)
-        except Exception as exc:
-            cstats = {"top10_weight": None, "creator_share": None, "error": f"{type(exc).__name__}: {exc}"}
+        # Préférer les stats on-chain ENREGISTRÉES à t_decision (même instant que les trades) :
+        # la lecture live est à l'instant de l'audit, faussée par le temps écoulé.
+        stored = conn.execute(
+            "SELECT top10_weight_chain, creator_share_chain FROM snapshots "
+            "WHERE mint=? AND trigger=? ORDER BY ts LIMIT 1",
+            (mint, decision_label),
+        ).fetchone()
+        if stored and (stored[0] is not None or stored[1] is not None):
+            cstats = {"top10_weight": stored[0], "creator_share": stored[1], "error": None, "source": "stored@t_dec"}
+        else:
+            try:
+                cstats = chain_holder_stats(rpc, mint, creator)
+                cstats["source"] = "live"
+            except Exception as exc:
+                cstats = {"top10_weight": None, "creator_share": None, "error": f"{type(exc).__name__}: {exc}"}
         out.append({
             "mint": mint, "t_dec": t_dec, "status": status,
             "trades": len(trows),

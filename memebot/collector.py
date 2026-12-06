@@ -380,8 +380,8 @@ class Collector:
                 self._backfill_mint_now(mint, creator, ts)
             except Exception as exc:
                 self.journal.append({"type": "trade_poll_error", "mint": mint, "error": str(exc), "ts": ts})
-        enrich = self._enrich_at_decision(mint, ts, bc) if is_decision else (None, None, None, None)
-        fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth = enrich
+        enrich = self._enrich_at_decision(mint, ts, bc) if is_decision else (None, None, None, None, None)
+        fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, chain = enrich
         # enrich_ok=0 si l'enrichissement RPC a échoué (fees/auth None) -> le label de ce coin
         # sera EXCLU de l'analyse (donnée incomplète, pas un coin "sain"). dust peut être None
         # légitimement (pas de trades) : non bloquant.
@@ -415,6 +415,8 @@ class Collector:
                 mint_auth=mint_auth if is_dec else None,
                 freeze_auth=freeze_auth if is_dec else None,
                 enrich_ok=enrich_ok if is_dec else None,
+                top10_weight_chain=(chain or {}).get("top10_weight") if is_dec else None,
+                creator_share_chain=(chain or {}).get("creator_share") if is_dec else None,
             )
             self.journal.append({"type": "snapshot", "mint": mint, "trigger": trigger.label,
                                  "mcap_usd": mcap_usd, "price_usd": price_usd, "ts": trigger.at_ts})
@@ -491,7 +493,19 @@ class Collector:
                 dust = sum(1 for v in vals if 5_000_000 <= v <= 100_000_000) / len(vals)
         except Exception as exc:
             self.journal.append({"type": "enrich_error", "mint": mint, "field": "dust", "error": str(exc), "ts": ts})
-        return fees, dust, mint_auth, freeze_auth
+        chain = None
+        try:
+            # Stats holders ON-CHAIN au même instant t (getTokenLargestAccounts + ATA créateur),
+            # pour comparer/remplacer les stats dérivées des trades dans le rug-check.
+            from .audit_holders import chain_holder_stats
+            crow = self.conn.execute("SELECT creator FROM coins WHERE mint=?", (mint,)).fetchone()
+            chain = chain_holder_stats(self.rpc, mint, crow[0] if crow else None)
+            if chain.get("error"):
+                chain = None
+        except Exception as exc:
+            self.journal.append({"type": "enrich_error", "mint": mint, "field": "chain", "error": str(exc), "ts": ts})
+            chain = None
+        return fees, dust, mint_auth, freeze_auth, chain
 
     def _rug_check_at_decision(self, mint: str, ts: float, triggers,
                                fees_paid_sol=None, dust_wallet_pct=None,
