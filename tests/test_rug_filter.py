@@ -57,7 +57,7 @@ class TestRugCheck(unittest.TestCase):
                             sol_amount=0.1, token_amount=10.0, trader=f"w{i}", is_creator=0)
         col.dexscreener = FakeDex({mint: 13000.0})
         raw = make_account(3_300_000_000_000, 30_000_000_000, 0, 0, bonding.STANDARD_SUPPLY_RAW)
-        col.process_coin(mint, 2000.0, raw, dex_fallback=True)
+        col.process_coin(mint, 10000.0, raw, dex_fallback=True)  # décision à t=10000, achats à t~1000 = vieux (> 1 h)
         status = conn.execute("SELECT status FROM coins WHERE mint=?", (mint,)).fetchone()[0]
         self.assertEqual(status, "active")
 

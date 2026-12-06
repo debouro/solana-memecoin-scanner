@@ -382,6 +382,10 @@ class Collector:
                 self.journal.append({"type": "trade_poll_error", "mint": mint, "error": str(exc), "ts": ts})
         enrich = self._enrich_at_decision(mint, ts, bc) if is_decision else (None, None, None, None, None)
         fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, chain = enrich
+        tsignals = None
+        if is_decision:
+            crow0 = self.conn.execute("SELECT created_at FROM coins WHERE mint=?", (mint,)).fetchone()
+            tsignals = self._trade_signals_at_decision(mint, creator, ts, crow0[0] if crow0 else None)
         # enrich_ok=0 si l'enrichissement RPC a échoué (fees/auth None) -> le label de ce coin
         # sera EXCLU de l'analyse (donnée incomplète, pas un coin "sain"). dust peut être None
         # légitimement (pas de trades) : non bloquant.
@@ -417,6 +421,11 @@ class Collector:
                 enrich_ok=enrich_ok if is_dec else None,
                 top10_weight_chain=(chain or {}).get("top10_weight") if is_dec else None,
                 creator_share_chain=(chain or {}).get("creator_share") if is_dec else None,
+                fresh_holdings_pct=(tsignals or {}).get("fresh_holdings_pct") if is_dec else None,
+                unique_buyers=(tsignals or {}).get("unique_buyers") if is_dec else None,
+                buy_count=(tsignals or {}).get("buy_count") if is_dec else None,
+                sniper_buys=(tsignals or {}).get("sniper_buys") if is_dec else None,
+                creator_prior_launches=(tsignals or {}).get("creator_prior_launches") if is_dec else None,
             )
             self.journal.append({"type": "snapshot", "mint": mint, "trigger": trigger.label,
                                  "mcap_usd": mcap_usd, "price_usd": price_usd, "ts": trigger.at_ts})
@@ -425,7 +434,8 @@ class Collector:
                                          dust_wallet_pct=dust_wallet_pct,
                                          mint_auth=mint_auth, freeze_auth=freeze_auth,
                                          top10_weight_chain=(chain or {}).get("top10_weight"),
-                                         creator_share_chain=(chain or {}).get("creator_share"))
+                                         creator_share_chain=(chain or {}).get("creator_share"),
+                                         fresh_holdings_pct=(tsignals or {}).get("fresh_holdings_pct"))
             self._maybe_alert(mint, ts, mcap_usd, triggers)
         if mcap_usd is not None:
             for alert_id in watch.fire_due(self.conn, mint, mcap_usd, ts, self._watch_sender()):
@@ -509,10 +519,54 @@ class Collector:
             chain = None
         return fees, dust, mint_auth, freeze_auth, chain
 
+    def _trade_signals_at_decision(self, mint, creator, ts, created_at) -> dict:
+        """Signaux insiders calculés depuis les trades à t_decision (point 3) :
+        - fresh_holdings_pct : part de la supply détenue par des wallets dont le 1er achat
+          date de moins d'1 h (fresh wallets = souvent des bots de rug)
+        - unique_buyers / buy_count : ratio = wash trading (peu d'acheteurs pour bcp de trades)
+        - sniper_buys : achats < 60 s après la création par des non-créateurs
+        - creator_prior_launches : nb de tokens déjà lancés par ce créateur (table coins, gratuit)
+        """
+        trows = self.conn.execute(
+            "SELECT trader, side, token_amount, ts FROM trades WHERE mint=? AND ts<=?",
+            (mint, ts),
+        ).fetchall()
+        pos, first_buy = {}, {}
+        buys = 0
+        unique = set()
+        snipers = 0
+        for trader, side, amt, tts in trows:
+            if amt is None or not trader:
+                continue
+            if side == "buy":
+                buys += 1
+                unique.add(trader)
+                pos[trader] = pos.get(trader, 0.0) + amt
+                first_buy[trader] = min(first_buy.get(trader, tts), tts)
+                if trader != creator and created_at and created_at <= tts <= created_at + 60:
+                    snipers += 1
+            elif side == "sell":
+                pos[trader] = max(0.0, pos.get(trader, 0.0) - amt)
+        total = sum(v for v in pos.values() if v > 0)
+        fresh = sum(v for w, v in pos.items()
+                    if v > 0 and w in first_buy and ts - first_buy[w] <= 3600)
+        fresh_pct = (fresh / total) if total > 0 else None
+        prior = self.conn.execute(
+            "SELECT COUNT(*) FROM coins WHERE creator=? AND mint<>?", (creator, mint)
+        ).fetchone()[0] if creator else None
+        return {
+            "fresh_holdings_pct": fresh_pct,
+            "unique_buyers": len(unique),
+            "buy_count": buys,
+            "sniper_buys": snipers,
+            "creator_prior_launches": prior,
+        }
+
     def _rug_check_at_decision(self, mint: str, ts: float, triggers,
                                fees_paid_sol=None, dust_wallet_pct=None,
                                mint_auth=None, freeze_auth=None,
-                               top10_weight_chain=None, creator_share_chain=None) -> None:
+                               top10_weight_chain=None, creator_share_chain=None,
+                               fresh_holdings_pct=None) -> None:
         """Au franchissement du seuil de décision (12k$) : rug-check avec les signaux
         connus à t_décision (holder stats depuis les trades + bundles). Si rug ->
         status='rug' (exclu des labels, plus sondé). Les champs enrichis (fees, dust)
@@ -549,6 +603,7 @@ class Collector:
             dust_wallet_pct=dust_wallet_pct,
             mint_auth=mint_auth,
             freeze_auth=freeze_auth,
+            fresh_holdings_pct=fresh_holdings_pct,
             bundle_buys=bundle_buys,
             s=self.s,
         )

@@ -25,6 +25,10 @@ RULES = [
     ("bundle>0", "bundles_count", 0, "gt0"),
     ("mint_auth active", "mint_auth_active", None, "flag"),
     ("freeze_auth active", "freeze_auth_active", None, "flag"),
+    ("fresh_holdings>=90%", "fresh_holdings_pct", 0.90, "ge"),
+    ("wash: unique/buy<20%", "wash_ratio", 0.20, "lt"),
+    ("sniper_buys>0", "sniper_buys", 0, "gt0"),
+    ("creator_history>=3", "creator_prior_launches", 3, "ge"),
 ]
 
 
@@ -97,6 +101,11 @@ def _rule_value(snap, bundles, mint_auth, freeze_auth, key):
         return bool(mint_auth)  # pubkey non vide = active
     if key == "freeze_auth_active":
         return bool(freeze_auth)
+    if key == "wash_ratio":
+        ub, bc = snap.get("unique_buyers"), snap.get("buy_count")
+        if ub is None or not bc:
+            return None
+        return ub / bc
     return snap.get(key)
 
 
@@ -110,7 +119,8 @@ def eval_rules(conn) -> dict:
     ).fetchall():
         snap = conn.execute(
             "SELECT creator_share, top10_weight, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, "
-            "top10_weight_chain, creator_share_chain FROM snapshots "
+            "top10_weight_chain, creator_share_chain, fresh_holdings_pct, unique_buyers, buy_count, "
+            "sniper_buys, creator_prior_launches FROM snapshots "
             "WHERE mint=? AND trigger='mcap_12000' ORDER BY ts LIMIT 1",
             (mint,),
         ).fetchone()
@@ -121,6 +131,11 @@ def eval_rules(conn) -> dict:
             "top10_weight": snap[6] if snap[6] is not None else snap[1],
             "fees_paid_sol": snap[2],
             "dust_wallet_pct": snap[3],
+            "fresh_holdings_pct": snap[8],
+            "unique_buyers": snap[9],
+            "buy_count": snap[10],
+            "sniper_buys": snap[11],
+            "creator_prior_launches": snap[12],
         }
         bundles = conn.execute(
             "SELECT COUNT(*) FROM trades WHERE mint=? AND is_bundle=1", (mint,)

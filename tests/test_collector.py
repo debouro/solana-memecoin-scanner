@@ -650,6 +650,38 @@ class TestMaybeAlertRugSuppression(unittest.TestCase):
         self.assertIn("Banger Alert", sent[0][1])
 
 
+class TestTradeSignalsAtDecision(unittest.TestCase):
+    MINT = "So11111111111111111111111111111111111111112"
+    CREATOR = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+
+    def test_signals(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        created = 1000.0
+        db.insert_coin(conn, self.MINT, "N", "S", self.CREATOR, created, curve_type="standard")
+        # un autre token lancé par le même créateur -> historique = 1
+        db.insert_coin(conn, "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "O", "O",
+                       self.CREATOR, 500.0, curve_type="standard")
+        # créateur achète à t=1000 ; bot "frais" achète à t=5500 (dans l'heure avant t_dec=6000) ;
+        # sniper achète à t=1010 (dans les 60 s) ; vieux wallet achète à t=100
+        db.insert_trade(conn, signature="a", mint=self.MINT, ts=1000.0, side="buy",
+                        sol_amount=1.0, token_amount=100.0, trader=self.CREATOR)
+        db.insert_trade(conn, signature="b", mint=self.MINT, ts=2000.0, side="buy",
+                        sol_amount=1.0, token_amount=100.0, trader="oldWallet")
+        db.insert_trade(conn, signature="c", mint=self.MINT, ts=1010.0, side="buy",
+                        sol_amount=1.0, token_amount=100.0, trader="sniper1")
+        db.insert_trade(conn, signature="d", mint=self.MINT, ts=5500.0, side="buy",
+                        sol_amount=1.0, token_amount=100.0, trader="freshBot")
+        # wash : 2ème achat du même bot
+        db.insert_trade(conn, signature="e", mint=self.MINT, ts=5600.0, side="buy",
+                        sol_amount=1.0, token_amount=50.0, trader="freshBot")
+        sig = col._trade_signals_at_decision(self.MINT, self.CREATOR, 6000.0, created)
+        self.assertAlmostEqual(sig["fresh_holdings_pct"], 150.0 / 450.0, places=9)  # freshBot 150/450
+        self.assertEqual(sig["unique_buyers"], 4)
+        self.assertEqual(sig["buy_count"], 5)
+        self.assertEqual(sig["sniper_buys"], 1)  # sniper1 à t=1010 <= 1000+60
+        self.assertEqual(sig["creator_prior_launches"], 1)
+
+
 class TestRss(unittest.TestCase):
     def test_rss_mb_lit_proc(self):
         from memebot.collector import _rss_mb

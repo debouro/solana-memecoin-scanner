@@ -49,7 +49,12 @@ CREATE TABLE IF NOT EXISTS snapshots (
     freeze_auth TEXT,
     enrich_ok INTEGER,
     top10_weight_chain REAL,
-    creator_share_chain REAL
+    creator_share_chain REAL,
+    fresh_holdings_pct REAL,
+    unique_buyers INT,
+    buy_count INT,
+    sniper_buys INT,
+    creator_prior_launches INT
 );
 CREATE TABLE IF NOT EXISTS gaps (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -153,7 +158,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
         for col, decl in (("fees_paid_sol", "REAL"), ("dust_wallet_pct", "REAL"),
                           ("mint_auth", "TEXT"), ("freeze_auth", "TEXT"),
                           ("enrich_ok", "INTEGER"),
-                          ("top10_weight_chain", "REAL"), ("creator_share_chain", "REAL")):
+                          ("top10_weight_chain", "REAL"), ("creator_share_chain", "REAL"),
+                          ("fresh_holdings_pct", "REAL"), ("unique_buyers", "INTEGER"),
+                          ("buy_count", "INTEGER"), ("sniper_buys", "INTEGER"),
+                          ("creator_prior_launches", "INTEGER")):
             if col not in snap_cols:
                 conn.execute(f"ALTER TABLE snapshots ADD COLUMN {col} {decl}")
 
@@ -220,12 +228,12 @@ def update_trade_flags(conn, *, signature, is_creator=None, is_bundle=None) -> N
         )
 
 
-def insert_snapshot(conn, *, mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress=None, fees_paid_sol=None, dust_wallet_pct=None, mint_auth=None, freeze_auth=None, enrich_ok=None, top10_weight_chain=None, creator_share_chain=None) -> None:
+def insert_snapshot(conn, *, mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress=None, fees_paid_sol=None, dust_wallet_pct=None, mint_auth=None, freeze_auth=None, enrich_ok=None, top10_weight_chain=None, creator_share_chain=None, fresh_holdings_pct=None, unique_buyers=None, buy_count=None, sniper_buys=None, creator_prior_launches=None) -> None:
     # Convention auth : pubkey (base58) si l'autorité est active, "" si révoquée, None si inconnu.
     conn.execute(
-        "INSERT INTO snapshots(mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, enrich_ok, top10_weight_chain, creator_share_chain) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, enrich_ok, top10_weight_chain, creator_share_chain),
+        "INSERT INTO snapshots(mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, enrich_ok, top10_weight_chain, creator_share_chain, fresh_holdings_pct, unique_buyers, buy_count, sniper_buys, creator_prior_launches) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, enrich_ok, top10_weight_chain, creator_share_chain, fresh_holdings_pct, unique_buyers, buy_count, sniper_buys, creator_prior_launches),
     )
     conn.commit()
 
