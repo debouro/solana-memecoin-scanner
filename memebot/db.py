@@ -166,6 +166,16 @@ def _migrate(conn: sqlite3.Connection) -> None:
                           ("creator_prior_launches", "INTEGER")):
             if col not in snap_cols:
                 conn.execute(f"ALTER TABLE snapshots ADD COLUMN {col} {decl}")
+    if "rug_eval" in tables:
+        re_cols = {r[1] for r in conn.execute("PRAGMA table_info(rug_eval)").fetchall()}
+        if "tier" not in re_cols:
+            # table purement dérivée (recalculée par eval-rugs) : on la recrée avec le nouveau schéma
+            conn.execute("DROP TABLE rug_eval")
+            conn.execute(
+                "CREATE TABLE rug_eval (mint TEXT NOT NULL, tier TEXT NOT NULL, t_decision REAL NOT NULL, "
+                "dd_15m REAL, creator_pos REAL, creator_sold_10m REAL, rug_true INTEGER NOT NULL, "
+                "PRIMARY KEY (mint, tier))"
+            )
 
 
 def set_meta(conn: sqlite3.Connection, key: str, value) -> None:
