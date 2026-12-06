@@ -367,6 +367,13 @@ class Collector:
         creator = creator_row[0] if creator_row else None
         decision_label = f"mcap_{int(self.s.mcap_thresholds_usd[0])}"
         is_decision = any(t.label == decision_label for t in triggers)
+        if is_decision:
+            # Backfill immédiat du coin AU franchissement de 12k$ : avoir les trades 6k->12k$
+            # dans le snapshot de décision et le rug-check (le cycle de 120 s arriverait trop tard).
+            try:
+                self._backfill_mint_now(mint, creator, ts)
+            except Exception as exc:
+                self.journal.append({"type": "trade_poll_error", "mint": mint, "error": str(exc), "ts": ts})
         enrich = self._enrich_at_decision(mint, ts, bc) if is_decision else (None, None, None, None)
         fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth = enrich
         for trigger in triggers:
@@ -830,6 +837,12 @@ class Collector:
     TRADE_SIG_LIMIT = 8
     TRADE_TX_PER_COIN = 2
     TRADE_INTERVAL_S = 120.0  # backfill trades en tâche à part : ne bloque JAMAIS le cycle de polling
+    # Backfill IMMÉDIAT au franchissement du seuil de décision (12k$) : 1 seul coin, le flux WS
+    # trades (free) étant quasi muet, on ne peut pas attendre le cycle de 120 s pour avoir les
+    # trades 6k->12k$ au moment de la décision. Budget : 1 getSignaturesForAddress + <= 50 getTransaction,
+    # routé sur alchemy (Helius free 1M/mo réservé au polling).
+    DECISION_SIG_LIMIT = 50
+    DECISION_TX_BUDGET = 50
 
     async def _trades_loop(self) -> None:
         """Backfill des trades on-chain en tâche séparée (le flux WS couvre le live).
@@ -845,12 +858,26 @@ class Collector:
             except Exception as exc:
                 self.journal.append({"type": "trade_loop_error", "error": str(exc), "ts": time.time()})
 
-    def _ingest_sigs(self, mint, creator, sigs, ts, budget) -> int:
+    def _backfill_mint_now(self, mint, creator, ts) -> int:
+        """Backfill immédiat d'un coin (1 getSignaturesForAddress + <= DECISION_TX_BUDGET
+        getTransaction, sur alchemy) — appelé au franchissement du seuil de décision."""
+        sigs = self.rpc.recent_signatures(mint, limit=self.DECISION_SIG_LIMIT, prefer="alchemy")
+        new_sigs = [
+            s for s in sigs
+            if not self.conn.execute(
+                "SELECT 1 FROM trades WHERE signature=? AND mint=?", (s, mint)
+            ).fetchone()
+        ]
+        n = self._ingest_sigs(mint, creator, new_sigs, ts, self.DECISION_TX_BUDGET, prefer="alchemy")
+        self.conn.commit()
+        return n
+
+    def _ingest_sigs(self, mint, creator, sigs, ts, budget, prefer="helius") -> int:
         """Télécharge et insère les trades des signatures `sigs` (max `budget` getTransaction)."""
         inserted = 0
         for sig in sigs[:budget]:
             try:
-                tx = self.rpc.get_transaction(sig)
+                tx = self.rpc.get_transaction(sig, prefer=prefer)
             except Exception as exc:
                 self.journal.append({"type": "trade_tx_error", "mint": mint, "sig": sig,
                                      "error": str(exc), "ts": ts})

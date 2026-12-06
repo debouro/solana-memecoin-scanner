@@ -317,16 +317,16 @@ class FakeRpcPoll:
             raise RuntimeError("429 Too Many Requests")
         return {m: self.curves.get(m) for m in mints}
 
-    def recent_signatures(self, mint, limit=100, until=None):
+    def recent_signatures(self, mint, limit=100, until=None, prefer=None):
         self.sig_calls += 1
         self.sig_mints.append(mint)
         self.sig_until.append(until)
         pages = self.sig_pages.get(mint, {})
         return list(pages.get(until if until else "__recent__", []))
 
-    def get_transaction(self, sig):
+    def get_transaction(self, sig, prefer=None):
         self.tx_calls.append(sig)
-        return None  # pas de tx -> rien d'inséré, mais l'appel est tracé
+        return getattr(self, "txs", {}).get(sig)  # None par défaut : rien d'inséré, appel tracé
 
 
 class TestFetchCurvesRobust(unittest.TestCase):
@@ -849,6 +849,36 @@ class TestPollActive(unittest.TestCase):
         summary = [e for e in journal.events if e.get("type") == "trade_poll_summary"]
         self.assertEqual(summary[-2]["walked"], 1)  # sweep 3 remonte jusqu'à s0 (page partielle -> done)
         self.assertEqual(summary[-1]["walked"], 0)  # sweep 4 : historique épuisé, plus rien à remonter
+
+    def test_decision_triggers_immediate_backfill(self):
+        # au franchissement de 12k$, le coin est backfillé IMMÉDIATEMENT (pas au cycle 120 s) :
+        # les trades 6k->12k$ doivent être présents DANS le snapshot de décision
+        import time
+        from memebot import txparse
+        from tests.test_txparse import make_tx, pump_ix
+        col, conn, journal = make_collector(FakeDex({}))
+        mint = "DEC1"
+        db.insert_coin(conn, mint, "D", "D", "creatorD", 1000.0, curve_type="standard")
+        col.rpc = FakeRpcPoll(curves={})
+        now = time.time()
+        col.rpc.sig_pages = {mint: {"__recent__": ["sigA", "sigB"]}}
+        tx_a = make_tx([pump_ix(txparse.BUY_DISCRIMINATOR, 1_000_000_000, 500_000_000)])
+        tx_b = make_tx([pump_ix(txparse.BUY_DISCRIMINATOR, 2_000_000_000, 900_000_000)])
+        tx_a["blockTime"] = now - 30
+        tx_b["blockTime"] = now - 10
+        col.rpc.txs = {"sigA": tx_a, "sigB": tx_b}
+        col.dexscreener = FakeDex({mint: 13000.0})
+        raw = make_account(3_300_000_000_000, 30_000_000_000, 0, 0, bonding.STANDARD_SUPPLY_RAW)
+        col.process_coin(mint, now, raw, dex_fallback=True)  # mcap 13k$ via DexScreener -> décision
+        n = conn.execute("SELECT COUNT(*) FROM trades WHERE mint=?", (mint,)).fetchone()[0]
+        self.assertEqual(n, 2)  # backfill immédiat fait à la décision
+        self.assertIn(mint, col.rpc.sig_mints)
+        # et le snapshot de décision a calculé les holders depuis ces trades
+        row = conn.execute(
+            "SELECT holders FROM snapshots WHERE mint=? AND trigger='mcap_12000'", (mint,)
+        ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertGreaterEqual(row[0], 1)
 
 
 class TestRestartGap(unittest.TestCase):

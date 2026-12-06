@@ -35,23 +35,23 @@ class SolanaRpcSource:
             return None
         return base64.b64decode(value["data"][0])
 
-    def recent_signatures(self, mint: str, limit: int = 100, until: str = None) -> list:
+    def recent_signatures(self, mint: str, limit: int = 100, until: str = None, prefer: str = "helius") -> list:
         """Signatures du compte courbe, les plus récentes d'abord. `until` = curseur de marche
         arrière (pagination getSignaturesForAddress) pour récupérer l'historique même tard."""
         addr = self.bonding_curve_address(mint)
         opts = {"limit": limit}
         if until:
             opts["until"] = until
-        result = self._post("getSignaturesForAddress", [addr, opts], prefer="helius")
+        result = self._post("getSignaturesForAddress", [addr, opts], prefer=prefer)
         return [s["signature"] for s in result]
 
-    def get_transaction(self, signature: str):
+    def get_transaction(self, signature: str, prefer: str = "helius"):
         # jsonParsed : la tx est renvoyée en JSON parsé (accountKeys en objets, data des instructions
         # en paire [base64, "base64"]) — indispensable pour lire les instructions pump.fun.
         # pump.fun émet des tx v1 -> maxSupportedTransactionVersion=1, avec repli sur 0.
         for mstv in (1, 0):
             try:
-                return self._post("getTransaction", [signature, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": mstv}], prefer="helius")
+                return self._post("getTransaction", [signature, {"encoding": "jsonParsed", "maxSupportedTransactionVersion": mstv}], prefer=prefer)
             except RpcError as exc:
                 if "version" in str(exc).lower() and mstv == 1:
                     continue
