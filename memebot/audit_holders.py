@@ -47,8 +47,15 @@ def chain_holder_stats(rpc, mint: str, creator: str | None) -> dict:
     top10 = sum(amounts[:10]) / sold
     creator_share = None
     if creator:
+        from .rpcclient import RpcError
         ata = bonding.token_account_address(creator, mint)
-        bal = rpc.get_token_account_balance(ata)
+        try:
+            bal = rpc.get_token_account_balance(ata)
+        except RpcError as exc:
+            if "could not find account" in str(exc):
+                bal = 0  # ATA inexistant = le créateur ne détient rien (jamais acheté / compte fermé)
+            else:
+                raise
         creator_share = bal / sold
     return {"top10_weight": top10, "creator_share": creator_share, "error": None}
 

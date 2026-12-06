@@ -49,6 +49,24 @@ class TestChainHolderStats(unittest.TestCase):
         self.assertAlmostEqual(stats["creator_share"], 0.025, places=9)
         self.assertIsNone(stats["error"])
 
+    def test_ata_inexistant_compte_comme_zero(self):
+        # RÉGRESSION : getTokenAccountBalance "could not find account" = solde 0, pas une erreur
+        from memebot.rpcclient import RpcError
+        supply = 1_000_000_000_000_000
+        raw = make_curve(1_073_000_000_000_000, 30_000_000_000, 800_000_000_000_000, 0, supply)
+        accounts = [{"address": f"curve-{MINT}", "amount_raw": 800_000_000_000_000},
+                    {"address": "w0", "amount_raw": 200_000_000_000_000}]
+
+        class RpcNoAta(FakeRpc):
+            def get_token_account_balance(self, ata, prefer=None):
+                raise RpcError("getTokenAccountBalance: Invalid param: could not find account")
+
+        rpc = RpcNoAta(raw, {MINT: accounts}, {})
+        stats = audit_holders.chain_holder_stats(rpc, MINT, CREATOR)
+        self.assertEqual(stats["creator_share"], 0.0)
+        self.assertIsNone(stats["error"])
+        self.assertAlmostEqual(stats["top10_weight"], 1.0, places=9)
+
     def test_ata_derivation_deterministic(self):
         a1 = bonding.token_account_address(CREATOR, MINT)
         a2 = bonding.token_account_address(CREATOR, MINT)
