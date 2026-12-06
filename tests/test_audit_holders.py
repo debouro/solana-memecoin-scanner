@@ -38,6 +38,9 @@ class FakeRpc:
     def get_token_account_balance(self, ata, prefer=None):
         return self.ata_balances.get(ata, 0)
 
+    def get_account_owner(self, addr, prefer=None):
+        return getattr(self, "mint_owner", bonding.TOKEN_2022_PROGRAM_ID)
+
 
 class TestChainHolderStats(unittest.TestCase):
     def test_excludes_curve_and_shares_over_sold_supply(self):
@@ -46,12 +49,12 @@ class TestChainHolderStats(unittest.TestCase):
         raw = make_curve(1_073_000_000_000_000, 30_000_000_000, rtr, 0, supply)
         # la supply invendue est détenue par l'ATA du PDA curve (pas par le PDA lui-même)
         curve_pda = FakeRpc(None, {}, {}).bonding_curve_address(MINT)
-        curve_ata = bonding.token_account_address(curve_pda, MINT)
+        curve_ata = bonding.token_account_address(curve_pda, MINT, bonding.TOKEN_2022_PROGRAM_ID)
         accounts = ([{"address": curve_ata, "amount_raw": rtr},
                      {"address": curve_pda, "amount_raw": 0}]
                     + [{"address": f"w{i}", "amount_raw": (20 - i) * 1_000_000_000_000} for i in range(12)])
         # top10 hors curve = w0..w9 = 20+19+...+11 = 155M raw ; vendus = 200M raw -> 0.775
-        creator_ata = bonding.token_account_address(CREATOR, MINT)
+        creator_ata = bonding.token_account_address(CREATOR, MINT, bonding.TOKEN_2022_PROGRAM_ID)
         rpc = FakeRpc(raw, {MINT: accounts}, {creator_ata: 5_000_000_000_000})  # 5M/200M = 0.025
         stats = audit_holders.chain_holder_stats(rpc, MINT, CREATOR)
         self.assertAlmostEqual(stats["top10_weight"], 155_000_000_000_000 / 200_000_000_000_000, places=9)
@@ -64,7 +67,7 @@ class TestChainHolderStats(unittest.TestCase):
         supply = 1_000_000_000_000_000
         raw = make_curve(1_073_000_000_000_000, 30_000_000_000, 800_000_000_000_000, 0, supply)
         curve_pda = FakeRpc(None, {}, {}).bonding_curve_address(MINT)
-        curve_ata = bonding.token_account_address(curve_pda, MINT)
+        curve_ata = bonding.token_account_address(curve_pda, MINT, bonding.TOKEN_2022_PROGRAM_ID)
         accounts = [{"address": curve_ata, "amount_raw": 800_000_000_000_000},
                     {"address": "w0", "amount_raw": 200_000_000_000_000}]
 
@@ -77,6 +80,22 @@ class TestChainHolderStats(unittest.TestCase):
         self.assertEqual(stats["creator_share"], 0.0)
         self.assertIsNone(stats["error"])
         self.assertAlmostEqual(stats["top10_weight"], 1.0, places=9)
+
+    def test_curve_ata_token2022_excluded(self):
+        # RÉGRESSION : pump.fun -> mints Token-2022, l'ATA de la curve se dérive avec TokenzQd.
+        # Si on ne l'exclut pas, top10 on-chain > 1 (impossible).
+        supply = 1_000_000_000_000_000
+        rtr = 800_000_000_000_000
+        raw = make_curve(1_073_000_000_000_000, 30_000_000_000, rtr, 0, supply)
+        curve_pda = FakeRpc(None, {}, {}).bonding_curve_address(MINT)
+        curve_ata = bonding.token_account_address(curve_pda, MINT, bonding.TOKEN_2022_PROGRAM_ID)
+        accounts = [{"address": curve_ata, "amount_raw": rtr},
+                    {"address": "w0", "amount_raw": 150_000_000_000_000},
+                    {"address": "w1", "amount_raw": 50_000_000_000_000}]
+        rpc = FakeRpc(raw, {MINT: accounts}, {})  # mint_owner par défaut = Token-2022
+        stats = audit_holders.chain_holder_stats(rpc, MINT, None)
+        self.assertAlmostEqual(stats["top10_weight"], 1.0, places=9)  # (150+50)/200, pas > 1
+        self.assertIsNone(stats["error"])
 
     def test_complete_curve_skipped(self):
         # courbe migrée (complete=True) : le pool DEX détient la supply -> stats illisibles, on saute
@@ -121,11 +140,11 @@ class TestAuditHolders(unittest.TestCase):
         rtr = 800_000_000_000_000
         raw = make_curve(1_073_000_000_000_000, 30_000_000_000, rtr, 0, supply)
         curve_pda = FakeRpc(None, {}, {}).bonding_curve_address(MINT_A)
-        curve_ata = bonding.token_account_address(curve_pda, MINT_A)
+        curve_ata = bonding.token_account_address(curve_pda, MINT_A, bonding.TOKEN_2022_PROGRAM_ID)
         accounts = [{"address": curve_ata, "amount_raw": rtr},
                     {"address": "ataC", "amount_raw": 100_000_000_000_000},   # 100M
                     {"address": "ataW", "amount_raw": 100_000_000_000_000}]   # 100M -> top10=1.0
-        ata_c = bonding.token_account_address(CR_A, MINT_A)
+        ata_c = bonding.token_account_address(CR_A, MINT_A, bonding.TOKEN_2022_PROGRAM_ID)
         rpc = FakeRpc(raw, {MINT_A: accounts}, {ata_c: 100_000_000_000_000})
         report = audit_holders.audit_holders(self.conn, rpc, limit=50, hours=1.0, now=now)
         self.assertEqual(report["summary"]["n"], 1)  # BBB migré exclu

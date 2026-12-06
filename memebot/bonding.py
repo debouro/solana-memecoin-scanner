@@ -89,15 +89,19 @@ RENT_EXEMPT_CURVE_LAMPORTS = 2_039_280  # minimum de rent du compte bonding curv
 
 
 SPL_TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"  # pump.fun migre ses mints en Token-2022
 ATA_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"  # Associated Token Program
 
 
-def token_account_address(owner: str, mint: str) -> str:
-    """Adresse de l'ATA (compte token) d'un wallet pour un mint — dérivation PDA standard."""
+def token_account_address(owner: str, mint: str, token_program: str = SPL_TOKEN_PROGRAM_ID) -> str:
+    """Adresse de l'ATA (compte token) d'un wallet pour un mint.
+
+    token_program : programme du MINT (Tokenkeg classique ou TokenzQd Token-2022) —
+    l'ATA Token-2022 se dérive avec TokenzQd dans les seeds, pas Tokenkeg."""
     from solders.pubkey import Pubkey
     return str(Pubkey.find_program_address(
         [bytes(Pubkey.from_string(owner)),
-         bytes(Pubkey.from_string(SPL_TOKEN_PROGRAM_ID)),
+         bytes(Pubkey.from_string(token_program)),
          bytes(Pubkey.from_string(mint))],
         Pubkey.from_string(ATA_PROGRAM_ID),
     )[0])

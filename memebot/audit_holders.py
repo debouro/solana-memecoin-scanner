@@ -44,9 +44,20 @@ def chain_holder_stats(rpc, mint: str, creator: str | None) -> dict:
         return {"top10_weight": None, "creator_share": None, "error": "rien de vendu"}
     # Le PDA de la bonding curve est le mint authority ; la supply INVENDUE est détenue par
     # son ATA (compte token), pas par le PDA lui-même -> exclure les DEUX, sinon top10 > 1.
+    # ATTENTION : pump.fun crée ses mints en Token-2022 (TokenzQd) -> l'ATA se dérive avec
+    # le programme du MINT dans les seeds. On exclut les deux variantes (SPL + 2022).
+    mint_owner = None
+    try:
+        mint_owner = rpc.get_account_owner(mint, prefer="alchemy")
+    except Exception:
+        pass
+    token_prog = mint_owner if mint_owner in (bonding.SPL_TOKEN_PROGRAM_ID, bonding.TOKEN_2022_PROGRAM_ID) else bonding.SPL_TOKEN_PROGRAM_ID
     curve_addr = rpc.bonding_curve_address(mint)
-    curve_ata = bonding.token_account_address(curve_addr, mint)
-    excluded = {curve_addr, curve_ata}
+    excluded = {
+        curve_addr,
+        bonding.token_account_address(curve_addr, mint, bonding.SPL_TOKEN_PROGRAM_ID),
+        bonding.token_account_address(curve_addr, mint, bonding.TOKEN_2022_PROGRAM_ID),
+    }
     accs = [a for a in rpc.get_token_largest_accounts(mint, limit=20)
             if a["address"] and a["address"] not in excluded]
     if not accs:
@@ -56,7 +67,7 @@ def chain_holder_stats(rpc, mint: str, creator: str | None) -> dict:
     creator_share = None
     if creator:
         from .rpcclient import RpcError
-        ata = bonding.token_account_address(creator, mint)
+        ata = bonding.token_account_address(creator, mint, token_prog)  # même programme que le mint
         try:
             bal = rpc.get_token_account_balance(ata)
         except RpcError as exc:

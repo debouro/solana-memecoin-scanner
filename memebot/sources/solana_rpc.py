@@ -64,6 +64,13 @@ class SolanaRpcSource:
         value = result.get("value")
         return value.get("lamports") if value else None
 
+    def get_account_owner(self, addr: str, prefer: str = "helius") -> str | None:
+        """Programme propriétaire d'un compte (ex: Tokenkeg vs TokenzQd pour savoir
+        comment dériver les ATA du mint) — 1 crédit."""
+        result = self._post("getAccountInfo", [addr, {"encoding": "base64"}], prefer=prefer)
+        value = result.get("value")
+        return value.get("owner") if value else None
+
     def get_token_largest_accounts(self, mint: str, limit: int = 20, prefer: str = "helius") -> list:
         """Top comptes du mint : [{"address", "amount_raw"}] (getTokenLargestAccounts, ~10 crédits).
 
