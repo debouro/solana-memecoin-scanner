@@ -82,12 +82,14 @@ CREATE TABLE IF NOT EXISTS labels (
     pnl_pct REAL
 );
 CREATE TABLE IF NOT EXISTS rug_eval (
-    mint TEXT PRIMARY KEY,
+    mint TEXT NOT NULL,
+    tier TEXT NOT NULL,          -- ex: mcap_12000 ; une ligne par (coin, palier évalué)
     t_decision REAL NOT NULL,
     dd_15m REAL,
     creator_pos REAL,
     creator_sold_10m REAL,
-    rug_true INTEGER NOT NULL
+    rug_true INTEGER NOT NULL,
+    PRIMARY KEY (mint, tier)
 );
 CREATE TABLE IF NOT EXISTS signals (
     mint TEXT NOT NULL,

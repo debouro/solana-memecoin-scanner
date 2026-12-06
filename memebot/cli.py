@@ -33,6 +33,7 @@ def main(argv=None) -> None:
     p_ah.add_argument("--hours", type=float, default=6.0, help="fenêtre des dernières décisions 12k$ à auditer")
     p_er = sub.add_parser("eval-rugs", help="évalue chaque règle du filtre rug vs une vérité terrain indépendante (drawdown 15 min / dump créateur)")
     p_er.add_argument("--db", default=None, help="base à lire (défaut: celle du .env ; ex: une copie .backup)")
+    p_er.add_argument("--tier", default="mcap_12000", help="palier de décision évalué (mcap_12000, mcap_15000, mcap_20000) — features recalculées point-in-time à ce palier")
     args = parser.parse_args(argv)
 
     settings = Settings.from_env()
@@ -188,8 +189,8 @@ def main(argv=None) -> None:
         from . import db, rug_eval
 
         conn = db.connect(args.db or settings.database_path)
-        n = rug_eval.compute_ground_truth(conn)
-        report = rug_eval.eval_rules(conn)
+        n = rug_eval.compute_ground_truth(conn, tier=args.tier)
+        report = rug_eval.eval_rules(conn, tier=args.tier)
         print(rug_eval.format_report(report))
         print(f"(vérité terrain calculée sur {n} coins)")
     elif args.cmd == "daily-check":

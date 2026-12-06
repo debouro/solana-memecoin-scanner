@@ -32,7 +32,7 @@ class TestGroundTruth(unittest.TestCase):
                            top10_weight=None, creator_share=None)
         db.insert_post_migration_price(self.conn, mint=MINT, ts=1100.0, offset_label="+100s",
                                         price_usd=0.25, liquidity_usd=None, volume_usd=None)
-        n = rug_eval.compute_ground_truth(self.conn, now=2000.0)
+        n = rug_eval.compute_ground_truth(self.conn)
         self.assertEqual(n, 1)
         row = self.conn.execute("SELECT dd_15m, rug_true FROM rug_eval WHERE mint=?", (MINT,)).fetchone()
         self.assertAlmostEqual(row[0], 0.75, places=9)
@@ -45,7 +45,7 @@ class TestGroundTruth(unittest.TestCase):
                         sol_amount=1.0, token_amount=1000.0, trader=CREATOR)
         db.insert_trade(self.conn, signature="c2", mint=MINT, ts=1100.0, side="sell",
                         sol_amount=0.6, token_amount=600.0, trader=CREATOR)
-        rug_eval.compute_ground_truth(self.conn, now=2000.0)
+        rug_eval.compute_ground_truth(self.conn)
         row = self.conn.execute(
             "SELECT creator_pos, creator_sold_10m, rug_true FROM rug_eval WHERE mint=?", (MINT,)
         ).fetchone()
@@ -60,7 +60,7 @@ class TestGroundTruth(unittest.TestCase):
                         sol_amount=1.0, token_amount=None, trader=CREATOR)
         db.insert_trade(self.conn, signature="x2", mint=MINT, ts=1100.0, side="sell",
                         sol_amount=0.5, token_amount=None, trader=CREATOR)
-        n = rug_eval.compute_ground_truth(self.conn, now=2000.0)
+        n = rug_eval.compute_ground_truth(self.conn)
         self.assertEqual(n, 1)
         row = self.conn.execute("SELECT rug_true FROM rug_eval WHERE mint=?", (MINT,)).fetchone()
         self.assertEqual(row[0], 0)
@@ -69,7 +69,7 @@ class TestGroundTruth(unittest.TestCase):
         self._coin(MINT)
         db.insert_post_migration_price(self.conn, mint=MINT, ts=1100.0, offset_label="+100s",
                                         price_usd=1.5, liquidity_usd=None, volume_usd=None)
-        rug_eval.compute_ground_truth(self.conn, now=2000.0)
+        rug_eval.compute_ground_truth(self.conn)
         row = self.conn.execute("SELECT rug_true FROM rug_eval WHERE mint=?", (MINT,)).fetchone()
         self.assertEqual(row[0], 0)
 
@@ -94,7 +94,7 @@ class TestEvalRules(unittest.TestCase):
                                mint_auth="", freeze_auth="")
             db.insert_post_migration_price(self.conn, mint=mint, ts=1100.0, offset_label="+100s",
                                             price_usd=0.2 if rug else 1.5, liquidity_usd=None, volume_usd=None)
-        rug_eval.compute_ground_truth(self.conn, now=2000.0)
+        rug_eval.compute_ground_truth(self.conn)
         report = rug_eval.eval_rules(self.conn)
         self.assertEqual(report["n"], 2)
         self.assertEqual(report["n_rug"], 1)
@@ -106,7 +106,8 @@ class TestEvalRules(unittest.TestCase):
         self.assertEqual((top10["tp"], top10["fp"], top10["fn"], top10["tn"]), (0, 0, 1, 1))
         txt = rug_eval.format_report(report)
         self.assertIn("fees<2 SOL", txt)
-        self.assertIn("précision", txt)
+        self.assertIn("lift", txt)
+        self.assertIn("AUC", txt)
 
 
 if __name__ == "__main__":
