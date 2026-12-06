@@ -27,6 +27,10 @@ def main(argv=None) -> None:
     p_test.add_argument("mint")
     p_audit = sub.add_parser("audit", help="audit de complétude : API pump.fun vs base locale (lecture seule)")
     p_audit.add_argument("--window-hours", type=float, default=24.0)
+    p_ah = sub.add_parser("audit-holders", help="audit holders : stats trades (t_decision) vs on-chain getTokenLargestAccounts (lecture seule)")
+    p_ah.add_argument("--db", default=None, help="base à lire (défaut: celle du .env ; ex: une copie .backup)")
+    p_ah.add_argument("--limit", type=int, default=50)
+    p_ah.add_argument("--hours", type=float, default=6.0, help="fenêtre des dernières décisions 12k$ à auditer")
     args = parser.parse_args(argv)
 
     settings = Settings.from_env()
@@ -170,6 +174,14 @@ def main(argv=None) -> None:
         api = PumpFunApiSource(settings.pumpfun_api_urls, settings.request_timeout_s)
         report = audit.audit_coverage(conn, api, window_s=args.window_hours * 3600.0)
         print(audit.format_report(report))
+    elif args.cmd == "audit-holders":
+        from . import audit_holders, db
+        from .sources.solana_rpc import SolanaRpcSource
+
+        conn = db.connect(args.db or settings.database_path)
+        rpc = SolanaRpcSource(settings.solana_rpc_urls, settings.pumpfun_program_id, settings.request_timeout_s)
+        report = audit_holders.audit_holders(conn, rpc, limit=args.limit, hours=args.hours)
+        print(audit_holders.format_report(report))
     elif args.cmd == "daily-check":
         from . import db
         from .daily_check import daily_check, format_report

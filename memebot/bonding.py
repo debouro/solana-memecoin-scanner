@@ -89,6 +89,18 @@ RENT_EXEMPT_CURVE_LAMPORTS = 2_039_280  # minimum de rent du compte bonding curv
 
 
 SPL_TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+ATA_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"  # Associated Token Program
+
+
+def token_account_address(owner: str, mint: str) -> str:
+    """Adresse de l'ATA (compte token) d'un wallet pour un mint — dérivation PDA standard."""
+    from solders.pubkey import Pubkey
+    return str(Pubkey.find_program_address(
+        [bytes(Pubkey.from_string(owner)),
+         bytes(Pubkey.from_string(SPL_TOKEN_PROGRAM_ID)),
+         bytes(Pubkey.from_string(mint))],
+        Pubkey.from_string(ATA_PROGRAM_ID),
+    )[0])
 
 
 def parse_mint_authorities(data: bytes):

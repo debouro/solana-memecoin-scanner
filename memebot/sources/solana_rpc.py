@@ -64,6 +64,23 @@ class SolanaRpcSource:
         value = result.get("value")
         return value.get("lamports") if value else None
 
+    def get_token_largest_accounts(self, mint: str, limit: int = 20, prefer: str = "helius") -> list:
+        """Top comptes du mint : [{"address", "amount_raw"}] (getTokenLargestAccounts, ~10 crédits).
+
+        Sert à lire la concentration des holders directement on-chain (audit / top10 exact),
+        sans dépendre de l'historique de trades collecté. Exclure soi-même le compte bonding
+        curve (il détient la supply non vendue)."""
+        result = self._post("getTokenLargestAccounts", [mint, {"commitment": "finalized"}], prefer=prefer)
+        out = []
+        for acc in result.get("value", [])[:limit]:
+            out.append({"address": acc.get("address"), "amount_raw": int(acc.get("amount", "0"))})
+        return out
+
+    def get_token_account_balance(self, ata: str, prefer: str = "helius") -> int:
+        """Solde brut (raw) d'un compte token ATA — 1 crédit."""
+        result = self._post("getTokenAccountBalance", [ata, {"commitment": "finalized"}], prefer=prefer)
+        return int(result.get("value", {}).get("amount", "0"))
+
     def get_mint_authorities(self, mint: str):
         """(mint_auth, freeze_auth) en base58 ; None = autorité révoquée.
 
