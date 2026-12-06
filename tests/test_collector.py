@@ -461,6 +461,38 @@ class TestWsTradeLoopFiltrageEtBatch(unittest.TestCase):
         self.assertFalse(any(e.get("type") == "trade" for e in journal.events))
         self.assertTrue(any(e.get("type") == "ws_trade_batch" for e in journal.events))
 
+    def test_flush_periodique_en_flux_faible(self):
+        # RÉGRESSION : connexion ouverte + < 100 événements -> le trade doit être commité
+        # dans les ~5 s (flusher périodique), pas retenu en mémoire jusqu'à la reconnexion
+        import pathlib
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        stop = pathlib.Path(tmp.name) / "STOP"
+        col, conn, journal = make_collector(FakeDex({}), stop_file=str(stop))
+
+        class SlowPortal:
+            def subscribe(self, topics=("subscribeTrade",)):
+                async def gen():
+                    yield {"txType": "buy", "mint": "SUIVI", "signature": "s1", "solAmount": 1.0,
+                           "traderPublicKey": "T", "timestamp": 5.0, "name": "N", "symbol": "S"}
+                    await asyncio.sleep(8)  # connexion ouverte, plus aucun événement, puis fin
+                return gen()
+
+        col.pumpportal = SlowPortal()
+        col._tracked_mints = {"SUIVI"}
+
+        async def run():
+            task = asyncio.create_task(col._ws_trade_loop())
+            await asyncio.sleep(6.5)  # > 5 s du flusher
+            n = conn.execute("SELECT COUNT(*) FROM trades WHERE mint='SUIVI'").fetchone()[0]
+            stop.touch()
+            await asyncio.wait_for(task, timeout=15)
+            return n
+
+        n = asyncio.run(run())
+        self.assertEqual(n, 1)  # commité SANS attendre la fin de connexion ni 100 événements
+
 
 class TestRss(unittest.TestCase):
     def test_rss_mb_lit_proc(self):

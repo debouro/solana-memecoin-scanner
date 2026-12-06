@@ -1020,7 +1020,21 @@ class Collector:
         backoff = 1.0
         n_events = n_trades = 0
         last_stats = time.time()
+        last_flush = time.time()  # flush temporel : un lot < 100 doit être commité même en flux faible
         pending = []
+
+        async def periodic_flush():
+            # Silence du flux (aucun événement) : commit quand même le pending toutes les 5 s,
+            # sinon les derniers trades resteraient en mémoire jusqu'à la reconnexion (180 s).
+            nonlocal n_trades, last_flush
+            while not self._stop.exists():
+                await asyncio.sleep(5.0)
+                if pending:
+                    n_trades += self._flush_trades(pending)
+                    pending.clear()
+                    last_flush = time.time()
+
+        flusher = asyncio.create_task(periodic_flush())
         while not self._stop.exists():
             try:
                 async for event in self._with_read_timeout(
@@ -1043,19 +1057,28 @@ class Collector:
                         continue  # coin non suivi : on ignore (sinon le flux global ferait exploser la mémoire)
                     if route_event(event) == "trade":
                         pending.append(event)
-                        if len(pending) >= 100:
+                        # flush par lot de 100 OU toutes les 5 s : sinon en flux faible
+                        # (< 100 events) les trades resteraient en mémoire, jamais commités
+                        if len(pending) >= 100 or now - last_flush >= 5.0:
                             n_trades += self._flush_trades(pending)
                             pending.clear()
+                            last_flush = now
                 if pending:
                     n_trades += self._flush_trades(pending)
                     pending.clear()
                 backoff = 1.0
                 await asyncio.sleep(1.0)
             except asyncio.TimeoutError:  # connexion zombie (ouverte mais muette) : reconnexion forcée
+                if pending:  # ne pas garder des trades non commités à travers la reconnexion
+                    n_trades += self._flush_trades(pending)
+                    pending.clear()
                 self.journal.append({"type": "ws_read_timeout", "stream": "trades", "ts": time.time()})
                 await asyncio.sleep(backoff)
                 backoff = next_backoff(backoff)
             except Exception as exc:
+                if pending:
+                    n_trades += self._flush_trades(pending)
+                    pending.clear()
                 self.journal.append({
                     "type": "ws_error",
                     "stream": "trades",
@@ -1064,6 +1087,7 @@ class Collector:
                 })
                 await asyncio.sleep(backoff)
                 backoff = next_backoff(backoff)
+        flusher.cancel()  # la boucle principale ne sort que sur STOP
 
     async def _poll_loop(self) -> None:
         while not self._stop.exists():
