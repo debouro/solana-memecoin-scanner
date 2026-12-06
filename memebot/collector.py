@@ -65,7 +65,17 @@ def route_event(event: dict):
     tx_type = str(event.get("txType", "")).lower()
     if "migrat" in tx_type:
         return "migration"
-    if tx_type == "create" or (event.get("mint") and event.get("name")):
+    # Les VRAIS événements trade PumpPortal (subscribeTrade) portent txType buy/sell
+    # MAIS AUSSI name/symbol/uri (métadonnées du token) -> il faut tester txType AVANT
+    # le couple (mint, name), sinon tout trade est pris pour une création et jeté.
+    if tx_type in ("buy", "sell"):
+        return "trade"
+    if tx_type == "create":
+        return "new_token"
+    # Repli sans txType : un trade porte solAmount/tokenAmount ; une création porte name.
+    if event.get("solAmount") is not None or event.get("tokenAmount") is not None:
+        return "trade"
+    if event.get("mint") and event.get("name"):
         return "new_token"
     if event.get("signature") and event.get("mint"):
         return "trade"
@@ -252,6 +262,7 @@ class Collector:
         )
         if curve_type:
             db.set_curve_type(self.conn, mint, curve_type)  # prioritaire sur la preuve courbe
+        self._tracked_mints.add(mint)  # suivi immédiat : les premiers trades WS ne seront pas filtrés
         self.journal.append({"type": "new_token", "mint": mint, "event": event})
 
     def handle_trade(self, event: dict, journal: bool = True) -> bool:
@@ -259,12 +270,15 @@ class Collector:
         signature = event.get("signature")
         if not mint or not signature:
             return False
+        is_buy = event.get("isBuy")
+        if is_buy is None:  # schéma réel subscribeTrade : txType "buy"/"sell", pas de isBuy
+            is_buy = str(event.get("txType", "")).lower() == "buy"
         inserted = db.insert_trade(
             self.conn,
             signature=signature,
             mint=mint,
             ts=event.get("timestamp") or time.time(),
-            side="buy" if event.get("isBuy") else "sell",
+            side="buy" if is_buy else "sell",
             sol_amount=event.get("solAmount"),
             token_amount=event.get("tokenAmount"),
             trader=event.get("traderPublicKey"),

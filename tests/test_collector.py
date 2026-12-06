@@ -46,6 +46,22 @@ class TestRouteEvent(unittest.TestCase):
         event = {"signature": "9xyz", "mint": "PumpMint111", "txType": "buy", "isBuy": True}
         self.assertEqual(route_event(event), "trade")
 
+    def test_trade_event_with_token_metadata_is_trade(self):
+        # RÉGRESSION : les vrais événements subscribeTrade PumpPortal incluent name/symbol/uri
+        # -> ils ne doivent PAS être pris pour des créations (bug « reçus N / insérés 0 »)
+        event = {"signature": "sigT", "mint": "PumpMint111", "txType": "buy",
+                 "solAmount": "0.5", "tokenAmount": "1000", "traderPublicKey": "T",
+                 "name": "MyCoin", "symbol": "MYC", "uri": "ipfs://...", "timestamp": 100}
+        self.assertEqual(route_event(event), "trade")
+
+    def test_create_event_with_name_is_new_token(self):
+        event = {"signature": "sigC", "mint": "M", "txType": "create", "name": "Coin", "symbol": "C"}
+        self.assertEqual(route_event(event), "new_token")
+
+    def test_trade_without_txtype_but_solamount(self):
+        self.assertEqual(route_event({"signature": "s", "mint": "M", "solAmount": "1"}), "trade")
+        self.assertEqual(route_event({"mint": "M", "tokenAmount": "5"}), "trade")
+
     def test_create_without_txtype_but_with_name(self):
         self.assertEqual(route_event({"mint": "M", "name": "Coin"}), "new_token")
 
@@ -471,6 +487,25 @@ class TestHandleTrade(unittest.TestCase):
         self.assertFalse(ok2)
         n = conn.execute("SELECT COUNT(*) FROM trades WHERE signature='sig1'").fetchone()[0]
         self.assertEqual(n, 1)
+
+    def test_ws_trade_side_from_txtype_when_isbuy_missing(self):
+        # schéma réel subscribeTrade : txType buy/sell, pas de champ isBuy
+        col, conn, journal = make_collector(FakeDex({}))
+        db.insert_coin(conn, "M", "N", "S", "C", 1.0)
+        col.handle_trade({"signature": "sigB", "mint": "M", "txType": "buy",
+                          "solAmount": 0.5, "tokenAmount": 1000.0, "traderPublicKey": "T"})
+        col.handle_trade({"signature": "sigS", "mint": "M", "txType": "sell",
+                          "solAmount": 0.2, "tokenAmount": 400.0, "traderPublicKey": "T"})
+        sides = dict(conn.execute("SELECT signature, side FROM trades").fetchall())
+        self.assertEqual(sides, {"sigB": "buy", "sigS": "sell"})
+
+    def test_new_token_is_tracked_immediately(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        self.assertNotIn("NEW1", col._tracked_mints)
+        col.handle_new_token({"mint": "NEW1", "name": "N", "symbol": "S",
+                              "traderPublicKey": "C", "signature": "sigC", "txType": "create",
+                              "timestamp": 1.0})
+        self.assertIn("NEW1", col._tracked_mints)
 
 
 class FakePortal:
