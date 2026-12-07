@@ -503,7 +503,8 @@ class Collector:
                                          creator_share_chain=(chain or {}).get("creator_share"),
                                          fresh_holdings_pct=(tsignals or {}).get("fresh_holdings_pct"),
                                          seen_before_count=(rep or {}).get("seen_before_count"),
-                                         creator_rug_history=(rep or {}).get("creator_rug_history"))
+                                         creator_rug_history=(rep or {}).get("creator_rug_history"),
+                                         rugcheck=rugcheck)
             self._maybe_alert(mint, ts, mcap_usd, triggers)
         if mcap_usd is not None:
             for alert_id in watch.fire_due(self.conn, mint, mcap_usd, ts, self._watch_sender()):
@@ -657,7 +658,7 @@ class Collector:
                                mint_auth=None, freeze_auth=None,
                                top10_weight_chain=None, creator_share_chain=None,
                                fresh_holdings_pct=None, seen_before_count=None,
-                               creator_rug_history=None) -> None:
+                               creator_rug_history=None, rugcheck=None) -> None:
         """Au franchissement du seuil de décision (12k$) : rug-check avec les signaux
         connus à t_décision (holder stats depuis les trades + bundles). Si rug ->
         status='rug' (exclu des labels, plus sondé). Les champs enrichis (fees, dust)
@@ -689,19 +690,33 @@ class Collector:
         # top10/creator_share issues des trades dépendent de la complétude de l'historique.
         top10 = top10_weight_chain if top10_weight_chain is not None else hstats.get("top10_weight")
         creator_share = creator_share_chain if creator_share_chain is not None else hstats.get("creator_share")
-        is_rug, reasons = rug_mod.is_rug(
-            creator_share=creator_share,
-            top10_weight=top10,
-            fees_paid_sol=fees_paid_sol,
-            dust_wallet_pct=dust_wallet_pct,
-            mint_auth=mint_auth,
-            freeze_auth=freeze_auth,
-            fresh_holdings_pct=fresh_holdings_pct,
-            seen_before_count=seen_before_count,
-            creator_rug_history=creator_rug_history,
-            bundle_buys=bundle_buys,
-            s=self.s,
-        )
+        # Mode "rugcheck" : le verdict vient du score RugCheck (score >= seuil -> rug).
+        # Fallback : si RugCheck est indisponible (score None) -> nos propres règles is_rug.
+        mode = getattr(self.s, "rug_mode", "own")
+        rc_score = (rugcheck or {}).get("score")
+        if mode == "rugcheck" and rc_score is not None:
+            thr = getattr(self.s, "rugcheck_rug_score", 50)
+            is_rug = rc_score >= thr
+            reasons = [f"rugcheck_score={rc_score}"] if is_rug else []
+            self.journal.append({"type": "rugcheck_verdict", "mint": mint, "mode": mode,
+                                 "score": rc_score, "rug": is_rug, "ts": ts})
+        else:
+            if mode == "rugcheck":
+                self.journal.append({"type": "rugcheck_verdict", "mint": mint, "mode": "fallback_own",
+                                     "score": None, "ts": ts})
+            is_rug, reasons = rug_mod.is_rug(
+                creator_share=creator_share,
+                top10_weight=top10,
+                fees_paid_sol=fees_paid_sol,
+                dust_wallet_pct=dust_wallet_pct,
+                mint_auth=mint_auth,
+                freeze_auth=freeze_auth,
+                fresh_holdings_pct=fresh_holdings_pct,
+                seen_before_count=seen_before_count,
+                creator_rug_history=creator_rug_history,
+                bundle_buys=bundle_buys,
+                s=self.s,
+            )
         if is_rug:
             db.set_status(self.conn, mint, "rug")
             db.set_meta(self.conn, f"rug_reasons_{mint}", ",".join(reasons))  # pour la notice alerte
