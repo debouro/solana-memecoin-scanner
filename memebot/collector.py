@@ -4,6 +4,7 @@ Arrêt propre : créer un fichier STOP. Une seule instance par machine (verrou).
 """
 
 import asyncio
+import json
 import os
 import time
 from collections import deque
@@ -403,8 +404,8 @@ class Collector:
                 self._backfill_mint_now(mint, creator, ts)
             except Exception as exc:
                 self.journal.append({"type": "trade_poll_error", "mint": mint, "error": str(exc), "ts": ts})
-        enrich = self._enrich_at_decision(mint, ts, bc) if is_decision else (None, None, None, None, None)
-        fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, chain = enrich
+        enrich = self._enrich_at_decision(mint, ts, bc) if is_decision else (None, None, None, None, None, None)
+        fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, chain, rugcheck = enrich
         tsignals = None
         rep = None
         velocity_usd_min = None
@@ -489,6 +490,8 @@ class Collector:
                 time_to_threshold_s=time_to_thr if is_dec else None,
                 holders_chain=(chain or {}).get("holders_chain") if is_dec else None,
                 dev_sold_pct=dev_sold if is_dec else None,
+                rugcheck_score=(rugcheck or {}).get("score") if is_dec else None,
+                rugcheck_risks=(json.dumps((rugcheck or {}).get("risks")) if is_dec and rugcheck else None),
             )
             self.journal.append({"type": "snapshot", "mint": mint, "trigger": trigger.label,
                                  "mcap_usd": mcap_usd, "price_usd": price_usd, "ts": trigger.at_ts})
@@ -596,7 +599,15 @@ class Collector:
                 dust = sum(1 for v in vals if 5_000_000 <= v <= 100_000_000) / len(vals)
         except Exception as exc:
             self.journal.append({"type": "enrich_error", "mint": mint, "field": "dust", "error": str(exc), "ts": ts})
-        return fees, dust, mint_auth, freeze_auth, chain
+        # RugCheck (HTTP gratuit, sans clé, 0 crédit RPC) — appelé UNIQUEMENT à la décision
+        # (~160/jour). Non bloquant : en cas d'erreur -> None, jamais 0.
+        rugcheck = None
+        try:
+            from .sources.rugcheck import fetch_summary
+            rugcheck = fetch_summary(mint, timeout_s=self.s.request_timeout_s)
+        except Exception as exc:
+            self.journal.append({"type": "enrich_error", "mint": mint, "field": "rugcheck", "error": str(exc), "ts": ts})
+        return fees, dust, mint_auth, freeze_auth, chain, rugcheck
 
     def _trade_signals_at_decision(self, mint, creator, ts, created_at) -> dict:
         """Signaux insiders calculés depuis les trades à t_decision (point 3) :
@@ -832,7 +843,7 @@ class Collector:
                 self.journal.append({"type": "alert_error", "mint": mint, "error": str(exc), "ts": ts})
             return
         snaps = self.conn.execute(
-            "SELECT mcap_usd, holders, top10_weight, creator_share, ts, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, top10_weight_chain, creator_share_chain, velocity_usd_min, holders_chain, dev_sold_pct "
+            "SELECT mcap_usd, holders, top10_weight, creator_share, ts, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, top10_weight_chain, creator_share_chain, velocity_usd_min, holders_chain, dev_sold_pct, rugcheck_score, rugcheck_risks "
             "FROM snapshots WHERE mint=? ORDER BY ts DESC LIMIT 2",
             (mint,),
         ).fetchall()
@@ -848,7 +859,7 @@ class Collector:
             dt_min = (snaps[0][4] - snaps[1][4]) / 60.0
             if dt_min > 0:
                 velocity_usd_min = (snaps[0][0] - snaps[1][0]) / dt_min
-        last = snaps[0] if snaps else (None,) * 14
+        last = snaps[0] if snaps else (None,) * 16
         threshold = self.s.mcap_thresholds_usd[0]
         info = {
             "name": row[0] if row else None,
@@ -868,6 +879,8 @@ class Collector:
             # holders on-chain (DAS) prioritaire, repli sur le comptage depuis les trades
             "holders": (last[12] if last[12] is not None else last[1]),
             "dev_sold_pct": last[13],
+            "rugcheck_score": last[14],
+            "rugcheck_risks": last[15],
             # priorité aux valeurs on-chain (même instant), repli sur les stats trades
             "top10_pct": ((last[9] if last[9] is not None else last[2]) * 100)
                          if (last[9] is not None or last[2] is not None) else None,

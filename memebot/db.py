@@ -64,7 +64,9 @@ CREATE TABLE IF NOT EXISTS snapshots (
     velocity_usd_min REAL,
     time_to_threshold_s REAL,
     holders_chain INT,
-    dev_sold_pct REAL
+    dev_sold_pct REAL,
+    rugcheck_score INT,
+    rugcheck_risks TEXT
 );
 CREATE TABLE IF NOT EXISTS gaps (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -179,7 +181,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
                           ("velocity_usd_min", "REAL"),
                           ("time_to_threshold_s", "REAL"),
                           ("holders_chain", "INTEGER"),
-                          ("dev_sold_pct", "REAL")):
+                          ("dev_sold_pct", "REAL"),
+                          ("rugcheck_score", "INTEGER"),
+                          ("rugcheck_risks", "TEXT")):
             if col not in snap_cols:
                 conn.execute(f"ALTER TABLE snapshots ADD COLUMN {col} {decl}")
     if "coins" in tables:
@@ -271,12 +275,12 @@ def update_trade_flags(conn, *, signature, is_creator=None, is_bundle=None) -> N
 
 def insert_snapshot(conn, *, mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress=None, fees_paid_sol=None, dust_wallet_pct=None, mint_auth=None, freeze_auth=None, enrich_ok=None, top10_weight_chain=None, creator_share_chain=None, fresh_holdings_pct=None, unique_buyers=None, buy_count=None, sniper_buys=None, creator_prior_launches=None, seen_before_count=None, creator_rug_history=None,
                 velocity_usd_min=None, time_to_threshold_s=None, holders_chain=None,
-                dev_sold_pct=None) -> None:
+                dev_sold_pct=None, rugcheck_score=None, rugcheck_risks=None) -> None:
     # Convention auth : pubkey (base58) si l'autorité est active, "" si révoquée, None si inconnu.
     conn.execute(
-        "INSERT INTO snapshots(mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, enrich_ok, top10_weight_chain, creator_share_chain, fresh_holdings_pct, unique_buyers, buy_count, sniper_buys, creator_prior_launches, seen_before_count, creator_rug_history, velocity_usd_min, time_to_threshold_s, holders_chain, dev_sold_pct) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, enrich_ok, top10_weight_chain, creator_share_chain, fresh_holdings_pct, unique_buyers, buy_count, sniper_buys, creator_prior_launches, seen_before_count, creator_rug_history, velocity_usd_min, time_to_threshold_s, holders_chain, dev_sold_pct),
+        "INSERT INTO snapshots(mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, enrich_ok, top10_weight_chain, creator_share_chain, fresh_holdings_pct, unique_buyers, buy_count, sniper_buys, creator_prior_launches, seen_before_count, creator_rug_history, velocity_usd_min, time_to_threshold_s, holders_chain, dev_sold_pct, rugcheck_score, rugcheck_risks) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, enrich_ok, top10_weight_chain, creator_share_chain, fresh_holdings_pct, unique_buyers, buy_count, sniper_buys, creator_prior_launches, seen_before_count, creator_rug_history, velocity_usd_min, time_to_threshold_s, holders_chain, dev_sold_pct, rugcheck_score, rugcheck_risks),
     )
     conn.commit()
 

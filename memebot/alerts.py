@@ -138,6 +138,19 @@ def format_alert(mint: str, info: dict, *, status: str):
         return "—" if v is None else ("✅" if v else "❌")
     mint_mark = auth_mark(info.get("mint_auth_revoked"))
     freeze_mark = auth_mark(info.get("freeze_auth_revoked"))
+    rc_score = info.get("rugcheck_score")
+    if rc_score is None:
+        rc_mark, rc_detail = "—", "—"
+    else:
+        rc_mark = "✅" if rc_score < 30 else ("⚠️" if rc_score < 60 else "❌")
+        rc_detail = f"score {rc_score} (0=sûr, 100+=rug)"
+        try:
+            import json as _json
+            risks = _json.loads(info.get("rugcheck_risks") or "[]")
+        except Exception:
+            risks = []
+        if risks:
+            rc_detail += " · " + "; ".join(risks[:2])
 
     lines = [
         f"<b>{html.escape(str(title))}</b> · {when}",
@@ -168,6 +181,7 @@ def format_alert(mint: str, info: dict, *, status: str):
         f"├ Top 10 {top10_mark} {top10_detail}",
         f"├ Fees {fees_mark} {fees_detail}",
         f"├ Dust wallets {dust_mark} {dust_detail}",
+        f"├ RugCheck {rc_mark} {rc_detail}",
         f"└ Mint {mint_mark} · Freeze {freeze_mark} · LP · Pool · Délégations : n/a avant migration",
         "",
         f"Règle v{__version__} · profil A · décision à t0 + {t0} s" + (f" ({decision_time})" if decision_time else ""),
