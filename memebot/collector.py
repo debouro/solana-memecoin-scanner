@@ -1139,8 +1139,32 @@ class Collector:
             db.set_meta(self.conn, f"tsig_{mint}", sigs[-1])  # le backfill périodique continue d'ici
             if complete:
                 db.set_meta(self.conn, f"tsigdone_{mint}", "1")  # début d'historique atteint
+        # Features "bloc de lancement" (MESURE uniquement, pas de règle live) : buyers distincts
+        # dans les 3 premiers slots, et buyers dans le même slot que l'achat du créateur.
+        self._launch_block_signals(mint, sigs_meta, ts)
         self.conn.commit()
         return inserted
+
+    def _launch_block_signals(self, mint, sigs_meta, ts) -> None:
+        """Calcule launch_block_buyers / same_slot_as_dev depuis les slots des signatures
+        (getSignaturesForAddress) + les trades déjà parsés (signature -> trader). 0 crédit RPC.
+        Stockés dans `signals`, évalués par eval-rugs — PAS de règle de rug live pour l'instant."""
+        sig_slot = {s["signature"]: s.get("slot") or 0 for s in sigs_meta}
+        rows = self.conn.execute(
+            "SELECT signature, trader, is_creator FROM trades WHERE mint=?", (mint,)
+        ).fetchall()
+        with_slot = [(sig_slot[sig], trader, ic) for sig, trader, ic in rows
+                     if trader and sig in sig_slot]
+        if not with_slot:
+            return
+        first_slot = min(sl for sl, _, _ in with_slot)
+        launch_buyers = len({t for sl, t, _ in with_slot if sl <= first_slot + 2})
+        db.insert_signal(self.conn, mint, ts, "launch_block_buyers", float(launch_buyers))
+        dev_slots = [sl for sl, _, ic in with_slot if ic]
+        if dev_slots:
+            dev_slot = min(dev_slots)
+            same = len({t for sl, t, ic in with_slot if sl == dev_slot and not ic})
+            db.insert_signal(self.conn, mint, ts, "same_slot_as_dev", float(same))
 
     def _ingest_sigs(self, mint, creator, sigs, ts, budget, prefer="helius") -> int:
         """Télécharge et insère les trades des signatures `sigs` (max `budget` getTransaction)."""

@@ -47,6 +47,9 @@ RULES = [
     ("holders_chain<20", "holders_chain", 20, "lt"),
     ("dev_sold>=50%", "dev_sold_pct", 0.5, "ge"),
     ("rugcheck_score>=50", "rugcheck_score", 50, "ge"),
+    # features "bloc de lancement" (mesure seule, pas de règle live)
+    ("launch_block_buyers>=5", "launch_block_buyers", 5, "ge"),
+    ("same_slot_as_dev>=2", "same_slot_as_dev", 2, "ge"),
 ]
 
 
@@ -248,7 +251,7 @@ def eval_rules(conn, tier="mcap_12000", n_boot=200, seed=42, with_reputation=Tru
             feat["dev_sold_pct"] = snap[12]
             feat["rugcheck_score"] = snap[13]
         # signaux gratuits stockés à la décision (backfill Phase 2.4)
-        for sname in ("sigs_total", "launch_burst"):
+        for sname in ("sigs_total", "launch_burst", "launch_block_buyers", "same_slot_as_dev"):
             srow = conn.execute(
                 "SELECT value FROM signals WHERE mint=? AND name=? ORDER BY as_of DESC LIMIT 1",
                 (mint, sname),
