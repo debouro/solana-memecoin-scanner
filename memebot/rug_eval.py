@@ -38,6 +38,7 @@ RULES = [
     ("sniper_buys>0", "sniper_buys", 0, "gt0"),
     ("creator_history>=3", "creator_prior_launches", 3, "ge"),
     ("seen_before>=1", "seen_before_count", 1, "ge"),
+    ("seen_before>=2", "seen_before_count", 2, "ge"),
     ("creator_rug_hist>=1", "creator_rug_history", 1, "ge"),
     # nouvelles features (brief Phase 1/2) : snapshot de décision + signaux gratuits
     ("time_to_thr<=60s", "time_to_threshold_s", 60.0, "le"),
@@ -68,7 +69,7 @@ RULES = [
 # auth OU same_slot>=2 OU launch_burst>=5 OU seen_before>=1 (fresh OFF : lift 0,83 anti-prédictif)
 _HYBRID = lambda f: (f.get("mint_auth_active") or f.get("freeze_auth_active")
                      or (f.get("same_slot_as_dev") is not None and f["same_slot_as_dev"] >= 2)
-                     or (f.get("seen_before_count") is not None and f["seen_before_count"] >= 1))
+                     or (f.get("seen_before_count") is not None and f["seen_before_count"] >= 2))
 COMPOSITE_RULES = [
     ("hybrid", _HYBRID),
     ("hybrid+fresh15%", lambda f: (_HYBRID(f)
