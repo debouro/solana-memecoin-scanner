@@ -134,10 +134,6 @@ class TestAnalyzePipeline(unittest.TestCase):
                                         price_usd=2.5, liquidity_usd=None, volume_usd=None)
         self.assertEqual(analyze.run_labels(self.conn, self.settings), 1)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
     def test_discovered_late_coin_gets_no_label(self):
         # coin découvert tard (backfill HTTP / boosts) : pas de label, même avec snapshot 12k$
         db.insert_coin(self.conn, "MintL", "L", "L", "C", 900.0, curve_type="standard",
@@ -148,3 +144,7 @@ if __name__ == "__main__":
         db.insert_post_migration_price(self.conn, mint="MintL", ts=1100.0, offset_label="+60s",
                                         price_usd=2.5, liquidity_usd=None, volume_usd=None)
         self.assertEqual(analyze.run_labels(self.conn, self.settings), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

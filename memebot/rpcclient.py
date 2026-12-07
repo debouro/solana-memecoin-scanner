@@ -3,10 +3,20 @@ pacing minimal entre appels. stdlib + session injectable (testable sans réseau)
 
 import threading
 import time
+from urllib.parse import urlparse
 
 
 class RpcError(RuntimeError):
     pass
+
+
+def _host_label(url: str) -> str:
+    """Clé lisible de l'endpoint pour les compteurs d'usage (ex: 'helius', 'alchemy')."""
+    host = urlparse(url).netloc.lower()
+    for tag in ("helius", "alchemy", "publicnode", "mainnet-beta"):
+        if tag in host:
+            return tag
+    return host.split(":")[0][:24] or "rpc"
 
 
 class RpcClient:
@@ -19,6 +29,12 @@ class RpcClient:
         self._idx = 0
         self._last = 0.0
         self._lock = threading.Lock()  # appels potentiellement parallèles (batchs concurrents)
+        # compteurs d'usage par méthode@endpoint ("getTransaction@helius": 12, "...#err": 3)
+        self.usage = {}
+
+    def _bump(self, key: str):
+        with self._lock:
+            self.usage[key] = self.usage.get(key, 0) + 1
 
     def _ordered_urls(self, prefer=None):
         if prefer:
@@ -46,6 +62,7 @@ class RpcClient:
         `prefer` = sous-chaîne du host préféré (ex: "helius") : essayé d'abord, les autres en secours.
         Une erreur JSON-RPC valide ("error") est levée immédiatement, sans retry."""
         last_exc = None
+        last_url = self.urls[0]
         ordered = self._ordered_urls(prefer)
         for attempt in range(self.max_retries + 1):
             self._pace()
@@ -53,6 +70,7 @@ class RpcClient:
                 url = ordered[attempt % len(ordered)]  # préféré d'abord, puis les autres en secours
             else:
                 url = self._next_url()  # round-robin persistant entre appels
+            last_url = url
             try:
                 r = self.session.post(
                     url,
@@ -78,6 +96,10 @@ class RpcClient:
                 time.sleep(0.3 * (2 ** attempt))
                 continue
             if "error" in data:
+                self._bump(f"{method}@{_host_label(url)}#rpc_error")
                 raise RpcError(f"{method}: {data['error'].get('message')}")
+            self._bump(f"{method}@{_host_label(url)}")
             return data["result"]
+        if last_exc is not None:
+            self._bump(f"{method}@{_host_label(last_url)}#fail")
         raise last_exc

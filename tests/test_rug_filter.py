@@ -66,7 +66,8 @@ class TestRugModule(unittest.TestCase):
     def test_seuils(self):
         from memebot import rug
         r, why = rug.is_rug(creator_share=0.5, s=None)
-        self.assertTrue(r) and self.assertTrue(any("creator" in w for w in why))
+        self.assertTrue(r)
+        self.assertTrue(any("creator" in w for w in why))
         r, _ = rug.is_rug(creator_share=0.1, top10_weight=0.2, s=None)
         self.assertFalse(r)
         r, _ = rug.is_rug(bundle_buys=2, s=None)
@@ -75,9 +76,11 @@ class TestRugModule(unittest.TestCase):
         r, _ = rug.is_rug(mint_auth="", freeze_auth="", s=None)
         self.assertFalse(r)
         r, why = rug.is_rug(mint_auth="11111111111111111111111111111111", s=None)
-        self.assertTrue(r) and self.assertTrue(any("mint_auth" in w for w in why))
+        self.assertTrue(r)
+        self.assertTrue(any("mint_auth" in w for w in why))
         r, why = rug.is_rug(freeze_auth="SomeFreezeAuthPubkey111111111111111111111", s=None)
-        self.assertTrue(r) and self.assertTrue(any("freeze_auth" in w for w in why))
+        self.assertTrue(r)
+        self.assertTrue(any("freeze_auth" in w for w in why))
 
 
 if __name__ == "__main__":

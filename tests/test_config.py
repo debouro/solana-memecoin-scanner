@@ -77,3 +77,23 @@ class TestRugEnvSettings(unittest.TestCase):
             for k in ("RUG_BUNDLE_MAX", "RUG_FEES_MIN_SOL", "RUG_SEEN_BEFORE_MIN"):
                 os.environ.pop(k, None)
             importlib.reload(cfg)
+
+
+class TestGetattrSettingsCoverage(unittest.TestCase):
+    def test_every_getattr_on_settings_exists_as_field(self):
+        # RÉGRESSION (bug RUG_* 07/12) : un getattr(s, "x", défaut) sur un champ INEXISTANT
+        # de Settings retournait silencieusement le défaut -> le .env était ignoré.
+        # Tout nom lu via getattr sur l'objet settings DOIT être un champ dataclass de Settings.
+        import dataclasses
+        import re
+        from memebot.config import Settings
+        fields = {f.name for f in dataclasses.fields(Settings)}
+        pkg = Path(__file__).resolve().parent.parent / "memebot"
+        pat = re.compile(r"""getattr\((?:self\.s|s|settings),\s*["']([a-z_0-9]+)["']""")
+        used = set()
+        for py in sorted(pkg.rglob("*.py")):
+            used.update(pat.findall(py.read_text(encoding="utf-8")))
+        missing = used - fields
+        self.assertTrue(used, "le scan n'a rien trouvé (pattern cassé ?)")
+        self.assertEqual(missing, set(),
+                         f"getattr sur Settings sans champ correspondant : {sorted(missing)}")

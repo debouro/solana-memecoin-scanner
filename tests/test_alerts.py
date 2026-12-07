@@ -109,6 +109,9 @@ class TestFormatAlert(unittest.TestCase):
         self.assertNotIn("Holders = 0", text)
         checks = profile_checks({})
         self.assertTrue(all(c["detail"] == "—" for c in checks))
+        # Top 10 inconnu -> "—", jamais ✅ (régression : affichait ✅ sur une donnée None)
+        self.assertIn("Top 10 — —", text)
+        self.assertNotIn("Top 10 ✅", text)
 
     def test_auditor_fees_dust_ok(self):
         info = {"name": "X", "fees_paid_sol": 12.345, "dust_wallet_pct": 32.0}
@@ -158,10 +161,6 @@ class TestProfileChecks(unittest.TestCase):
                                  "holders": 10, "mcap_usd": 15200.0})
         self.assertEqual(sum(1 for c in checks if c["ok"]), 1)  # seule la zone décision passe
 
-
-if __name__ == "__main__":
-    unittest.main()
-
     def test_profile_three_states_unknown_is_dash(self):
         # affichage 3 états : ✅ ok, ❌ ko, — inconnu (jamais compté comme ok, jamais 0)
         from memebot import alerts
@@ -195,3 +194,7 @@ if __name__ == "__main__":
         info2 = dict(info, dev_sold_pct=None)
         dev2 = next(c for c in alerts.profile_checks(info2) if c["label"] == "Dev")
         self.assertIs(dev2["ok"], True)
+
+
+if __name__ == "__main__":
+    unittest.main()

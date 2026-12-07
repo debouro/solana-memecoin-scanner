@@ -128,7 +128,7 @@ Commande de test : `/alertdemo` (envoie un exemple uniquement si les alertes son
 python3 -m unittest discover -s tests -t . -v   # ou : pytest tests/ -q
 ```
 
-46 tests hors ligne (aucun réseau requis) couvrent la math de la bonding curve, les seuils,
+360+ tests hors ligne (aucun réseau requis) couvrent la math de la bonding curve, les seuils,
 l'étiquetage, les signaux (anti-fuite de données futures), le verdict, la base, le journal,
 le garde-fou PAPER, l'enregistrement du propriétaire et le verrouillage des alertes.
 

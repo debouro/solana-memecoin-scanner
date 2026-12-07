@@ -135,3 +135,29 @@ class TestRpcClient(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRpcUsageCounters(unittest.TestCase):
+    def test_usage_counted_per_method_and_host(self):
+        session = FakeSession([FakeResponse(), FakeResponse(), FakeResponse(200, {
+            "jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "Method not found"}})])
+        client = rpcclient.RpcClient(
+            ["https://rpc.helius.xyz/x", "https://solana-mainnet.g.alchemy.com/y"],
+            session, min_interval=0.0,
+        )
+        client.post("getBlockHeight", [])
+        client.post("getTransaction", ["sig1"], prefer="alchemy")
+        with self.assertRaises(rpcclient.RpcError):
+            client.post("badMethod", [])
+        self.assertEqual(client.usage.get("getBlockHeight@helius"), 1)
+        self.assertEqual(client.usage.get("getTransaction@alchemy"), 1)
+        self.assertEqual(client.usage.get("badMethod@alchemy#rpc_error"), 1)
+
+    def test_usage_counts_total_failures(self):
+        session = FakeSession([FakeResponse(429), FakeResponse(500)])
+        client = fast_client(session, urls=("https://rpc.helius.xyz/x",))
+        with mock.patch.object(rpcclient.time, "sleep"):
+            with self.assertRaises(rpcclient.RpcError):
+                client.post("getSignaturesForAddress", ["x"])
+        self.assertEqual(client.usage.get("getSignaturesForAddress@helius#fail"), 1)
+        self.assertNotIn("getSignaturesForAddress@helius", client.usage)

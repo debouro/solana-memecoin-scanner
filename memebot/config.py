@@ -166,9 +166,13 @@ class Settings:
     rug_seen_before_min: int = _env_int("RUG_SEEN_BEFORE_MIN", 2)  # 9999 = désactivé (lift 0,65)
     rug_creator_rug_hist_min: int = _env_int("RUG_CREATOR_RUG_HIST_MIN", 1)  # gardé actif (lift 1,47)
     # Mode de décision rug à 12k$ : "own" = nos règles is_rug ; "rugcheck" = verdict RugCheck
-    # (score >= RUGCHECK_RUG_SCORE -> rug), avec repli sur nos règles si RugCheck indisponible.
+    # (score >= RUGCHECK_RUG_SCORE -> rug). PAS de fallback en mode rugcheck : si RugCheck est
+    # indisponible (score None) -> pas de flag (journal 'rugcheck_unavailable'). Revenir à nos
+    # règles : RUG_MODE=own.
     rug_mode: str = _env_str("RUG_MODE", "own")
     rugcheck_rug_score: int = _env_int("RUGCHECK_RUG_SCORE", 50)
+    # Affichage Profil A : le dev a vendu > DEV_SOLD_MAX_PCT % de son achat initial -> ❌
+    dev_sold_max_pct: float = _env_float("DEV_SOLD_MAX_PCT", 50.0)
 
     journal_keep_days: int = _env_int("JOURNAL_KEEP_DAYS", 60)
     journal_max_mb: int = _env_int("JOURNAL_MAX_MB", 12000)

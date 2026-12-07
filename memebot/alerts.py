@@ -85,7 +85,9 @@ def profile_checks(info: dict):
         {"label": "Montée", "ok": tri(vel > 0) if vel is not None else None,
          "detail": (fmt_usd(vel) + "/min") if vel is not None else "—"},
         {"label": "Dev",
-         "ok": (tri(dev_sold <= DEV_SOLD_MAX_PCT / 100) if dev_sold is not None
+         # seuil configurable via .env (DEV_SOLD_MAX_PCT), défaut = constante module
+         "ok": (tri(dev_sold <= (info.get("dev_sold_max_pct") or DEV_SOLD_MAX_PCT) / 100)
+                if dev_sold is not None
                 else (tri(dev < PROFILE_A_MAX_DEV_PCT) if dev is not None else None)),
          "detail": ((f"a vendu {dev_sold * 100:.0f} % de l'achat initial" if dev_sold > 0
                      else "n'a rien vendu de l'achat initial") if dev_sold is not None
@@ -115,7 +117,8 @@ def format_alert(mint: str, info: dict, *, status: str):
     score = sum(1 for c in checks if c["ok"] is True)
     n_unknown = sum(1 for c in checks if c["ok"] is None)
     top10 = info.get("top10_pct")
-    top10_mark = "🚫" if (top10 is not None and top10 >= TOP10_RULE_PCT) else "✅"
+    # 3 états comme le Profil A : inconnu (None) -> "—", JAMAIS ✅ (un ✅ sur donnée inconnue mentirait)
+    top10_mark = ("🚫" if top10 >= TOP10_RULE_PCT else "✅") if top10 is not None else "—"
     top10_detail = (f"{fmt_pct(top10)} (seuil < {TOP10_RULE_PCT:.0f} %, hors règle)"
                     if top10 is not None and top10 >= TOP10_RULE_PCT
                     else (fmt_pct(top10) if top10 is not None else "—"))

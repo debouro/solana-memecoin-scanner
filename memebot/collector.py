@@ -210,6 +210,7 @@ class Collector:
         self._reached_velocity: set = set()  # mints ayant déjà atteint le seuil de vélocité (6k$)
         self._tracked_mints: set = set()  # coins suivis (filtre du flux WS trades)
         self._rss_last = 0.0
+        self._usage_last = 0.0  # dernier journal rpc_usage
         self._sol_price = None
         self._sol_price_ts = 0.0
         self._stop = Path(settings.stop_file)
@@ -905,6 +906,7 @@ class Collector:
             "creator_share_pct": ((last[10] if last[10] is not None else last[3]) * 100)
                                  if (last[10] is not None or last[3] is not None) else None,
             "bundles_count": bundles,
+            "dev_sold_max_pct": getattr(self.s, "dev_sold_max_pct", 50.0),
             "fees_paid_sol": last[5],
             "dust_wallet_pct": (last[6] * 100) if last[6] is not None else None,
             "mint_auth_revoked": (last[7] == "") if last[7] is not None else None,
@@ -1012,6 +1014,11 @@ class Collector:
         if rss and ts - self._rss_last > 60:
             self._rss_last = ts
             self.journal.append({"type": "rss_mb", "mb": round(rss, 1), "ts": ts})
+        # compteurs d'appels RPC par méthode@endpoint (budget Helius/Alchemy sans dashboard)
+        usage = getattr(getattr(self.rpc, "client", None), "usage", None)
+        if usage and ts - self._usage_last > 300:
+            self._usage_last = ts
+            self.journal.append({"type": "rpc_usage", "calls": dict(usage), "ts": ts})
         curves, failed = fetch_curves_robust(
             self.rpc, mints,
             on_error=lambda exc: self.journal.append({"type": "rpc_batch_error", "error": str(exc), "ts": ts}),
