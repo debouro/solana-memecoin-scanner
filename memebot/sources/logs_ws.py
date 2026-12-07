@@ -85,6 +85,7 @@ class LogsSubscriber:
         self._ws = None
         self._lock = asyncio.Lock()
         self._pending: dict = {}  # req_id -> (mint, pda) en attente de confirmation
+        self._sync_event: asyncio.Event | None = None  # posé par sync() -> resubscribe immédiat
         self.connected = False
 
     def _log(self, type_, **kw):
@@ -93,8 +94,11 @@ class LogsSubscriber:
 
     def sync(self, desired: list) -> None:
         """Met à jour le set désiré ([(mint, pda), ...] trié par priorité, plafond max_subs).
-        Non bloquant : les subscribe/unsubscribe effectifs sont envoyés par la boucle WS."""
+        Non bloquant : les subscribe/unsubscribe effectifs sont envoyés par la boucle WS
+        (immédiatement si un changement est signalé, sinon au resync de 30 s)."""
         self.desired = select_subs(desired, self.max_subs)
+        if self._sync_event is not None:
+            self._sync_event.set()
 
     async def _send_subs(self, ws) -> None:
         """Applique le diff entre current et desired sur la connexion ouverte."""
@@ -155,9 +159,16 @@ class LogsSubscriber:
                     await self._send_subs(ws)
                     backoff = self.backoff0
                     # resync périodique (le desired a pu changer entre deux connexions)
+                    self._sync_event = asyncio.Event()
+
                     async def resync():
                         while not stop_check():
-                            await asyncio.sleep(30)
+                            try:
+                                # resubscribe immédiat si sync() a changé le set, sinon toutes les 30 s
+                                await asyncio.wait_for(self._sync_event.wait(), timeout=30)
+                            except asyncio.TimeoutError:
+                                pass
+                            self._sync_event.clear()
                             if self._ws is not None:
                                 try:
                                     await self._send_subs(self._ws)

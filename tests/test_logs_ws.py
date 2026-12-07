@@ -213,7 +213,8 @@ class TestDecisionBackfillUsesCoinSigs(unittest.TestCase):
             db.insert_coin_sig(conn, signature=f"cs{i}", mint="COV2", slot=100 + i, ts=now - 50 + i)
         col.rpc.txs = {}  # getTransaction -> None (rien inséré, appel tracé)
         col._backfill_mint_now("COV2", "cr", now)
-        self.assertEqual(col.rpc.sig_calls, 0)          # PAS de getSignaturesForAddress
+        # 1 seul appel signatures : le rattrapage avant-souscription (until=plus vieille sig des logs)
+        self.assertEqual(col.rpc.sig_calls, 1)
         self.assertEqual(col.rpc.tx_calls, [f"cs{i}" for i in range(10)])  # toutes les sigs lues
         sigs_total = conn.execute("SELECT value FROM signals WHERE mint='COV2' AND name='sigs_total'").fetchone()
         self.assertEqual(sigs_total[0], 10.0)           # total = historique complet
@@ -228,3 +229,23 @@ class TestDecisionBackfillUsesCoinSigs(unittest.TestCase):
         col.rpc.sig_pages = {"NOCOV": {"__recent__": [f"r{i}" for i in range(30)]}}
         col._backfill_mint_now("NOCOV", "cr", now)
         self.assertEqual(col.rpc.sig_calls, 1)          # getSignaturesForAddress appelé (fallback)
+
+
+class TestBackfillPreSubscriptionGap(unittest.TestCase):
+    def test_covered_coin_also_fetches_pre_subscription_sigs(self):
+        # coin couvert : coin_sigs a 3 sigs (slots 100-102) ; le RPC renvoie 2 sigs plus anciennes
+        # (avant souscription) -> sigs_total = 5, getTransaction sur les 5
+        col, conn, journal, _ = TestCollectorIntegration()._collector_with_logs()
+        now = 2_000_000.0
+        db.insert_coin(conn, "COV3", "C", "C", "cr", now - 60, curve_type="standard")
+        db.set_meta(conn, "logs_cov_COV3", "1")
+        for i in range(3):
+            db.insert_coin_sig(conn, signature=f"cs{i}", mint="COV3", slot=100 + i, ts=now - 50 + i)
+        # recent_signatures_meta(mint, until="cs0") -> page "cs0" (le fake prend des strings)
+        col.rpc.sig_pages = {"COV3": {"cs0": ["old1", "old0"]}}
+        col.rpc.txs = {}
+        col._backfill_mint_now("COV3", "cr", now)
+        self.assertEqual(col.rpc.sig_calls, 1)  # 1 seul appel signatures (rattrapage avant-souscription)
+        sigs_total = conn.execute("SELECT value FROM signals WHERE mint='COV3' AND name='sigs_total'").fetchone()
+        self.assertEqual(sigs_total[0], 5.0)     # 2 anciennes + 3 logs
+        self.assertEqual(sorted(col.rpc.tx_calls), ["cs0", "cs1", "cs2", "old0", "old1"])

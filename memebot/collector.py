@@ -1233,6 +1233,16 @@ class Collector:
                     "SELECT signature, slot FROM coin_sigs WHERE mint=? ORDER BY slot ASC", (mint,)
                 ).fetchall()
             ]
+            # Les logs ne poussent qu'à partir de la souscription : on rattrape l'avant-souscription
+            # (lancement !) avec 1 appel getSignaturesForAddress(until=plus vieille sig connue).
+            if sigs_meta:
+                try:
+                    older = self.rpc.recent_signatures_meta(
+                        mint, limit=self.DECISION_SIG_LIMIT, until=sigs_meta[0]["signature"], prefer="helius")
+                    known = {s["signature"] for s in sigs_meta}
+                    sigs_meta = [s for s in older if s.get("signature") not in known] + sigs_meta
+                except Exception as exc:
+                    self.journal.append({"type": "backfill_error", "error": str(exc), "ts": ts})
         else:
             sigs_meta = self.rpc.recent_signatures_meta(mint, limit=self.DECISION_SIG_LIMIT, prefer="helius")
         sigs = [s["signature"] for s in sigs_meta if not s.get("err")]  # tx en erreur ignorées
