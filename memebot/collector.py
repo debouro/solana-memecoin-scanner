@@ -456,6 +456,13 @@ class Collector:
                 "seen_before_count": reputation.seen_before_count(self.conn, mint, ts, tier=decision_label),
                 "creator_rug_history": reputation.creator_rug_history(self.conn, creator, ts, tier=decision_label),
             }
+            # Cross-check des fees : somme des SOL échangés x 1 % (fee pump.fun) depuis les trades
+            # (fiable seulement avec l'historique COMPLET -> collecte 3, logs per-coin).
+            fees_tr = self.conn.execute(
+                "SELECT COALESCE(SUM(sol_amount),0) FROM trades WHERE mint=? AND ts<=? AND sol_amount IS NOT NULL",
+                (mint, ts),
+            ).fetchone()[0] or 0.0
+            db.insert_signal(self.conn, mint, ts, "fees_trades_sol", fees_tr * 0.01)
         # enrich_ok=0 si l'enrichissement RPC a échoué (fees/auth None) -> le label de ce coin
         # sera EXCLU de l'analyse (donnée incomplète, pas un coin "sain"). dust peut être None
         # légitimement (pas de trades) : non bloquant.
@@ -516,7 +523,7 @@ class Collector:
                                          fresh_holdings_pct=(tsignals or {}).get("fresh_holdings_pct"),
                                          seen_before_count=(rep or {}).get("seen_before_count"),
                                          creator_rug_history=(rep or {}).get("creator_rug_history"),
-                                         rugcheck=rugcheck)
+                                         rugcheck=rugcheck, time_to_thr_s=time_to_thr)
             self._maybe_alert(mint, ts, mcap_usd, triggers)
         if mcap_usd is not None:
             for alert_id in watch.fire_due(self.conn, mint, mcap_usd, ts, self._watch_sender()):
@@ -670,7 +677,8 @@ class Collector:
                                mint_auth=None, freeze_auth=None,
                                top10_weight_chain=None, creator_share_chain=None,
                                fresh_holdings_pct=None, seen_before_count=None,
-                               creator_rug_history=None, rugcheck=None) -> None:
+                               creator_rug_history=None, rugcheck=None,
+                               time_to_thr_s=None) -> None:
         """Au franchissement du seuil de décision (12k$) : rug-check avec les signaux
         connus à t_décision (holder stats depuis les trades + bundles). Si rug ->
         status='rug' (exclu des labels, plus sondé). Les champs enrichis (fees, dust)
@@ -718,6 +726,37 @@ class Collector:
                 reasons = [f"rugcheck_score={rc_score}"] if is_rug else []
                 self.journal.append({"type": "rugcheck_verdict", "mint": mint, "mode": "rugcheck",
                                      "score": rc_score, "rug": is_rug, "ts": ts})
+        elif mode == "hybrid":
+            # Mode hybrid (collecte 3) : auth (règle dure) + same_slot_as_dev + time_to_thr
+            # + fresh_holdings (seuil 15 % par défaut). Les règles bruyantes qui flaggaient des
+            # bangers (dust, creator_rug_hist, seen_before, top10, creator_share, fees, bundle)
+            # sont désactivées ici, quelles que soient les valeurs du .env.
+            import copy
+            eff = copy.copy(self.s)
+            eff.rug_dust_wallet_max = 2.0
+            eff.rug_creator_rug_hist_min = 9999
+            eff.rug_seen_before_min = 9999
+            eff.rug_top10_max = 2.0
+            eff.rug_creator_share_max = 2.0
+            eff.rug_fees_min_sol = 0.0
+            eff.rug_bundle_max = -1
+            eff.rug_same_slot_min = getattr(self.s, "rug_hybrid_same_slot_min", 2)
+            eff.rug_time_to_thr_max_s = getattr(self.s, "rug_hybrid_time_to_thr_max_s", 60.0)
+            eff.rug_fresh_holdings_max = getattr(self.s, "rug_hybrid_fresh_max", 0.15)
+            srow = self.conn.execute(
+                "SELECT value FROM signals WHERE mint=? AND name='same_slot_as_dev' ORDER BY as_of DESC LIMIT 1",
+                (mint,),
+            ).fetchone()
+            same_slot = srow[0] if srow else None
+            is_rug, reasons = rug_mod.is_rug(
+                creator_share=None, top10_weight=None, fees_paid_sol=None,
+                dust_wallet_pct=None,
+                mint_auth=mint_auth, freeze_auth=freeze_auth,
+                fresh_holdings_pct=fresh_holdings_pct,
+                bundle_buys=0,
+                same_slot_as_dev=same_slot, time_to_thr_s=time_to_thr_s,
+                s=eff,
+            )
         else:
             is_rug, reasons = rug_mod.is_rug(
                 creator_share=creator_share,

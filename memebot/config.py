@@ -165,6 +165,14 @@ class Settings:
     rug_bundle_max: int = _env_int("RUG_BUNDLE_MAX", 0)  # -1 = règle bundle désactivée (recalibrage 07/12 : AUC 0,29)
     rug_seen_before_min: int = _env_int("RUG_SEEN_BEFORE_MIN", 2)  # 9999 = désactivé (lift 0,65)
     rug_creator_rug_hist_min: int = _env_int("RUG_CREATOR_RUG_HIST_MIN", 1)  # gardé actif (lift 1,47)
+    # Règles "bloc de lancement" (own, off par défaut) + seuils du mode HYBRID (collecte 3) :
+    # hybrid = auth + same_slot + time_to_thr + fresh(15 %) ; règles bruyantes (dust,
+    # creator_rug_hist, seen_before, top10, creator_share, fees, bundle) y sont désactivées.
+    rug_same_slot_min: int = _env_int("RUG_SAME_SLOT_MIN", 9999)      # 9999 = off
+    rug_time_to_thr_max_s: float = _env_float("RUG_TIME_TO_THR_MAX_S", -1.0)  # -1 = off
+    rug_hybrid_same_slot_min: int = _env_int("RUG_HYBRID_SAME_SLOT_MIN", 2)
+    rug_hybrid_time_to_thr_max_s: float = _env_float("RUG_HYBRID_TIME_TO_THR_MAX_S", 60.0)
+    rug_hybrid_fresh_max: float = _env_float("RUG_HYBRID_FRESH_MAX", 0.15)
     # Mode de décision rug à 12k$ : "own" = nos règles is_rug ; "rugcheck" = verdict RugCheck
     # (score >= RUGCHECK_RUG_SCORE -> rug). PAS de fallback en mode rugcheck : si RugCheck est
     # indisponible (score None) -> pas de flag (journal 'rugcheck_unavailable'). Revenir à nos

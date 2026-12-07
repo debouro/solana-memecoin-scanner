@@ -50,6 +50,26 @@ RULES = [
     # features "bloc de lancement" (mesure seule, pas de règle live)
     ("launch_block_buyers>=5", "launch_block_buyers", 5, "ge"),
     ("same_slot_as_dev>=2", "same_slot_as_dev", 2, "ge"),
+    # fresh_holdings à plusieurs seuils (seuil perso 15 % observé sur padre ; l'ancienne
+    # règle >=90 % était mesurée sur des trades incomplets -> à réévaluer avec logs complets)
+    ("fresh>=13%", "fresh_holdings_pct", 0.13, "ge"),
+    ("fresh>=15%", "fresh_holdings_pct", 0.15, "ge"),
+    ("fresh>=25%", "fresh_holdings_pct", 0.25, "ge"),
+    ("fresh>=50%", "fresh_holdings_pct", 0.50, "ge"),
+]
+
+# Règles composites (évaluées à part, après les règles unitaires) :
+# hybrid = auth active OU same_slot>=2 OU time_to_thr<=60s OU fresh>=15 %
+COMPOSITE_RULES = [
+    ("hybrid", lambda f: (f.get("mint_auth_active") or f.get("freeze_auth_active")
+                          or (f.get("same_slot_as_dev") is not None and f["same_slot_as_dev"] >= 2)
+                          or (f.get("time_to_threshold_s") is not None and f["time_to_threshold_s"] <= 60)
+                          or (f.get("fresh_holdings_pct") is not None and f["fresh_holdings_pct"] >= 0.15))),
+    ("hybrid+rugcheck>=50", lambda f: (f.get("mint_auth_active") or f.get("freeze_auth_active")
+                          or (f.get("same_slot_as_dev") is not None and f["same_slot_as_dev"] >= 2)
+                          or (f.get("time_to_threshold_s") is not None and f["time_to_threshold_s"] <= 60)
+                          or (f.get("fresh_holdings_pct") is not None and f["fresh_holdings_pct"] >= 0.15)
+                          or (f.get("rugcheck_score") is not None and f["rugcheck_score"] >= 50))),
 ]
 
 
@@ -299,6 +319,29 @@ def eval_rules(conn, tier="mcap_12000", n_boot=200, seed=42, with_reputation=Tru
             "tp": tp, "fp": fp, "fn": fn, "tn": tn,
             "precision": prec, "recall": rec, "lift": lift, "auc": auc,
             "lift_ci": lift_ci, "auc_ci": auc_ci,
+            # métrique clé pour l'objectif "≤10 % de rugs parmi les coins étiquetés" :
+            # taux de rugs parmi les coins NON flagués par la règle
+            "rug_restant": (fn / (fn + tn)) if (fn + tn) else None,
+        }
+    # règles composites (hybrid, etc.) sur le même échantillon
+    for name, fired_fn in COMPOSITE_RULES:
+        rows = [(1 if fired_fn(f) else 0, rug) for _, rug, f in rows_all
+                if any(f.get(k) is not None for k in
+                       ("mint_auth_active", "freeze_auth_active", "same_slot_as_dev",
+                        "time_to_threshold_s", "fresh_holdings_pct", "rugcheck_score"))]
+        tp = sum(1 for fr, r in rows if fr and r)
+        fp = sum(1 for fr, r in rows if fr and not r)
+        fn = sum(1 for fr, r in rows if not fr and r)
+        tn = sum(1 for fr, r in rows if not fr and not r)
+        prec = tp / (tp + fp) if tp + fp else None
+        lift = (prec / base) if prec is not None and base > 0 else None
+        report["rules"][name] = {
+            "n_eval": len(rows), "n_rug": sum(1 for _, r in rows if r),
+            "tp": tp, "fp": fp, "fn": fn, "tn": tn,
+            "precision": prec, "recall": tp / (tp + fn) if tp + fn else None,
+            "lift": lift, "auc": _auc_binary(tp, fp, fn, tn),
+            "lift_ci": (None, None), "auc_ci": (None, None),
+            "rug_restant": (fn / (fn + tn)) if (fn + tn) else None,
         }
     return report
 
@@ -308,15 +351,16 @@ def format_report(report: dict) -> str:
     lines = [
         f"Palier {report['tier']} : {report['n']} coins, {report['n_rug']} rugs (taux de base "
         f"{'—' if b is None else f'{b:.3f}'})",
-        f"{'règle':<24} {'n':>4} {'rug':>4} {'TP':>3} {'FP':>3} {'FN':>3} {'lift':>6} {'IC95':>13} {'AUC':>5} {'IC95':>11}",
+        f"{'règle':<24} {'n':>4} {'rug':>4} {'TP':>3} {'FP':>3} {'FN':>3} {'lift':>6} {'IC95':>13} {'AUC':>5} {'IC95':>11} {'rug%rest':>8}",
     ]
     for name, r in report["rules"].items():
         lift = "—" if r["lift"] is None else f"{r['lift']:.2f}"
         lci = "—" if r["lift_ci"][0] is None else f"{r['lift_ci'][0]:.2f}-{r['lift_ci'][1]:.2f}"
         auc = f"{r['auc']:.2f}"
         aci = "—" if r["auc_ci"][0] is None else f"{r['auc_ci'][0]:.2f}-{r['auc_ci'][1]:.2f}"
+        rr = "—" if r.get("rug_restant") is None else f"{100 * r['rug_restant']:.1f}%"
         lines.append(
             f"{name:<24} {r['n_eval']:>4} {r['n_rug']:>4} {r['tp']:>3} {r['fp']:>3} {r['fn']:>3} "
-            f"{lift:>6} {lci:>13} {auc:>5} {aci:>11}"
+            f"{lift:>6} {lci:>13} {auc:>5} {aci:>11} {rr:>8}"
         )
     return "\n".join(lines)

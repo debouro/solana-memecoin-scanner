@@ -183,3 +183,43 @@ class TestEvalNewFeatures(unittest.TestCase):
         rep = rug_eval.eval_rules(self.conn, with_reputation=False)
         self.assertIn("dev_sold>=50%", rep["rules"])
         self.assertEqual(rep["rules"]["dev_sold>=50%"]["tp"] + rep["rules"]["dev_sold>=50%"]["fp"], 1)
+
+
+class TestCompositeRules(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.conn = db.connect(Path(self.tmp.name) / "t.db")
+
+    def tearDown(self):
+        self.conn.close()
+        self.tmp.cleanup()
+
+    def test_hybrid_composite_and_rug_restant(self):
+        # 3 coins : rug avec same_slot=3, rug avec time_to_thr=30s, sain
+        coins = [("RUG1", 1, {"same_slot_as_dev": 3}), ("RUG2", 1, {"time_to_thr": 30}),
+                 ("OK1", 0, {})]
+        for mint, rug, sig in coins:
+            db.insert_coin(self.conn, mint, "N", "S", "CR", 900.0 if sig.get("time_to_thr") else 100.0,
+                           curve_type="standard")
+            db.insert_snapshot(self.conn, mint=mint, ts=1000.0, trigger="mcap_12000",
+                               mcap_usd=12000.0, price_usd=1.0, holders=10,
+                               top10_weight=0.1, creator_share=0.05,
+                               mint_auth="", freeze_auth="",
+                               time_to_threshold_s=sig.get("time_to_thr"))
+            if "same_slot_as_dev" in sig:
+                db.insert_signal(self.conn, mint, 1000.0, "same_slot_as_dev", float(sig["same_slot_as_dev"]))
+            db.insert_post_migration_price(self.conn, mint=mint, ts=1100.0, offset_label="+100s",
+                                            price_usd=0.2 if rug else 2.0, liquidity_usd=None, volume_usd=None)
+        rug_eval.compute_ground_truth(self.conn)
+        report = rug_eval.eval_rules(self.conn)
+        self.assertIn("hybrid", report["rules"])
+        self.assertIn("hybrid+rugcheck>=50", report["rules"])
+        hyb = report["rules"]["hybrid"]
+        self.assertEqual((hyb["tp"], hyb["fp"]), (2, 0))  # les 2 rugs flaggés, le sain non
+        self.assertAlmostEqual(hyb["rug_restant"], 0.0)    # plus aucun rug parmi les non-flaggés
+        # la colonne rug%rest est affichée
+        txt = rug_eval.format_report(report)
+        self.assertIn("rug%rest", txt)
+        # règles unitaires fresh à plusieurs seuils présentes
+        for name in ("fresh>=13%", "fresh>=15%", "fresh>=25%", "fresh>=50%"):
+            self.assertIn(name, report["rules"])

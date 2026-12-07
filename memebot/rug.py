@@ -22,8 +22,12 @@ Seuils lus via getattr(settings, ...) avec défauts, ajustables dans le .env :
 def is_rug(*, creator_share=None, top10_weight=None, fees_paid_sol=None,
            dust_wallet_pct=None, fresh_holdings_pct=None, bundle_buys=0,
            pnl_pct=None, s=None, mint_auth=None, freeze_auth=None,
-           seen_before_count=None, creator_rug_history=None) -> tuple:
-    """Retourne (rug: bool, raisons: [str])."""
+           seen_before_count=None, creator_rug_history=None,
+           same_slot_as_dev=None, time_to_thr_s=None) -> tuple:
+    """Retourne (rug: bool, raisons: [str]).
+    same_slot_as_dev / time_to_thr_s : règles "bloc de lancement" validées IC95>1 en shadow
+    (lift 3,36 IC 1,00-1,83 et lift 1,51 IC 1,03-1,67) — désactivées par défaut
+    (RUG_SAME_SLOT_MIN=9999, RUG_TIME_TO_THR_MAX_S=-1), activées en mode hybrid."""
     g = lambda name, default: getattr(s, name, default) if s is not None else default
     reasons = []
     if creator_share is not None and creator_share >= g("rug_creator_share_max", 0.25):
@@ -47,6 +51,10 @@ def is_rug(*, creator_share=None, top10_weight=None, fees_paid_sol=None,
     bmax = g("rug_bundle_max", 0)
     if bmax >= 0 and bundle_buys and bundle_buys > bmax:  # bmax < 0 = règle désactivée
         reasons.append(f"bundle x{bundle_buys}")
+    if same_slot_as_dev is not None and same_slot_as_dev >= g("rug_same_slot_min", 9999):
+        reasons.append(f"same_slot_as_dev x{same_slot_as_dev}")
+    if time_to_thr_s is not None and 0 <= time_to_thr_s <= g("rug_time_to_thr_max_s", -1.0):
+        reasons.append(f"time_to_thr={time_to_thr_s:.0f}s")
     if pnl_pct is not None and pnl_pct < -0.9:
         reasons.append("pnl<-90%")
     return bool(reasons), reasons
