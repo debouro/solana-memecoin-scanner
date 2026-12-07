@@ -290,7 +290,12 @@ def set_status(conn, mint, status) -> None:
 
 
 def mark_migrated(conn, mint, migrated_at) -> None:
-    conn.execute("UPDATE coins SET status='migrated', migrated_at=? WHERE mint=?", (migrated_at, mint))
+    # Ne JAMAIS écraser 'rug' (ou 'out') : un coin flaggé rug à 12k$ qui migre ensuite
+    # doit rester exclu des labels (analyze exclut status IN ('out','rug')).
+    conn.execute(
+        "UPDATE coins SET status='migrated', migrated_at=? WHERE mint=? AND status='active'",
+        (migrated_at, mint),
+    )
     conn.commit()
 
 

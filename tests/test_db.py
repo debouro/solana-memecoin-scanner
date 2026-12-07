@@ -87,3 +87,33 @@ class TestDb(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestMarkMigrated(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.conn = db.connect(Path(self.tmp.name) / "t.db")
+
+    def tearDown(self):
+        self.conn.close()
+        self.tmp.cleanup()
+
+    def test_migration_ne_ecrase_pas_rug(self):
+        # RÉGRESSION : un coin flaggé 'rug' à 12k$ puis migré doit rester 'rug'
+        # (sinon analyze le réintègre dans les labels)
+        db.insert_coin(self.conn, "M1", "N", "S", "c", 1000.0, curve_type="standard")
+        db.set_status(self.conn, "M1", "rug")
+        db.mark_migrated(self.conn, "M1", 2000.0)
+        self.assertEqual(self.conn.execute("SELECT status FROM coins WHERE mint='M1'").fetchone()[0], "rug")
+
+    def test_migration_ne_ecrase_pas_out(self):
+        db.insert_coin(self.conn, "M2", "N", "S", "c", 1000.0, curve_type="standard")
+        db.set_status(self.conn, "M2", "out")
+        db.mark_migrated(self.conn, "M2", 2000.0)
+        self.assertEqual(self.conn.execute("SELECT status FROM coins WHERE mint='M2'").fetchone()[0], "out")
+
+    def test_active_devient_migrated(self):
+        db.insert_coin(self.conn, "M3", "N", "S", "c", 1000.0, curve_type="standard")
+        db.mark_migrated(self.conn, "M3", 2000.0)
+        row = self.conn.execute("SELECT status, migrated_at FROM coins WHERE mint='M3'").fetchone()
+        self.assertEqual(row, ("migrated", 2000.0))
