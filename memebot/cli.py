@@ -34,6 +34,11 @@ def main(argv=None) -> None:
     p_er = sub.add_parser("eval-rugs", help="évalue chaque règle du filtre rug vs une vérité terrain indépendante (drawdown 15 min / dump créateur)")
     p_er.add_argument("--db", default=None, help="base à lire (défaut: celle du .env ; ex: une copie .backup)")
     p_er.add_argument("--tier", default="mcap_12000", help="palier de décision évalué (mcap_12000, mcap_15000, mcap_20000) — features recalculées point-in-time à ce palier")
+    # --db uniforme sur les commandes d'analyse hors ligne (le .env écrase l'env hérité,
+    # donc DATABASE_PATH=... ne marcherait pas : il faut un vrai flag)
+    for _name in ("analyze", "daily-check", "classify", "validate", "profile", "audit"):
+        sub.choices[_name].add_argument("--db", default=None,
+                                        help="base à lire (défaut: celle du .env ; ex: une copie .backup)")
     args = parser.parse_args(argv)
 
     settings = Settings.from_env()
@@ -92,7 +97,7 @@ def main(argv=None) -> None:
     elif args.cmd == "analyze":
         from . import analyze, db
 
-        conn = db.connect(settings.database_path)
+        conn = db.connect(args.db or settings.database_path)
         n_labels = analyze.run_labels(conn, settings)
         n_signals = analyze.run_signals(conn, settings)
         result = analyze.run_verdict(conn, settings)
@@ -173,7 +178,7 @@ def main(argv=None) -> None:
         from . import audit, db
         from .sources.pumpfun_api import PumpFunApiSource
 
-        conn = db.connect(settings.database_path)
+        conn = db.connect(args.db or settings.database_path)
         api = PumpFunApiSource(settings.pumpfun_api_urls, settings.request_timeout_s)
         report = audit.audit_coverage(conn, api, window_s=args.window_hours * 3600.0)
         print(audit.format_report(report))
@@ -197,19 +202,19 @@ def main(argv=None) -> None:
         from . import db
         from .daily_check import daily_check, format_report
 
-        conn = db.connect(settings.database_path)
-        print(format_report(daily_check(conn, settings.journal_dir, settings.database_path)))
+        conn = db.connect(args.db or settings.database_path)
+        print(format_report(daily_check(conn, settings.journal_dir, args.db or settings.database_path)))
     elif args.cmd == "validate":
         from . import db
         from .validate import format_report, validate_db
 
-        conn = db.connect(settings.database_path)
+        conn = db.connect(args.db or settings.database_path)
         print(format_report(validate_db(conn)))
     elif args.cmd == "profile":
         from . import db
         from .profile import format_profile, gem_profile
 
-        conn = db.connect(settings.database_path)
+        conn = db.connect(args.db or settings.database_path)
         print(format_profile(gem_profile(conn)))
     elif args.cmd == "enrich-meta":
         from . import db
@@ -226,7 +231,7 @@ def main(argv=None) -> None:
         from .collector import backfill_curve_types
         from .sources.solana_rpc import SolanaRpcSource
 
-        conn = db.connect(settings.database_path)
+        conn = db.connect(args.db or settings.database_path)
         rpc = SolanaRpcSource(settings.solana_rpc_urls, settings.pumpfun_program_id, settings.request_timeout_s)
         stats = backfill_curve_types(conn, rpc)
         print(f"Coins à reclasser : {stats['a_traiter']}")
