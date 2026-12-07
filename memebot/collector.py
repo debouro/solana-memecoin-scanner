@@ -815,6 +815,8 @@ class Collector:
         bundles = self.conn.execute(
             "SELECT COUNT(*) FROM trades WHERE mint=? AND is_bundle=1", (mint,)
         ).fetchone()[0]
+        if db.get_meta(self.conn, f"trade_coverage_incomplete_{mint}") == "1":
+            bundles = None  # couverture partielle -> « — » (jamais un comptage trompeur)
         # Montée : valeur stockée dans le snapshot de décision (tampon mcap), repli sur
         # l'ancienne méthode (2 derniers snapshots) si absente
         velocity_usd_min = snaps[0][11] if snaps else None
@@ -1048,9 +1050,9 @@ class Collector:
     # trades (free) étant quasi muet, on ne peut pas attendre le cycle de 120 s pour avoir les
     # trades 6k->12k$ au moment de la décision. Budget : 1 getSignaturesForAddress + <= 50 getTransaction,
     # routé sur alchemy (Helius free 1M/mo réservé au polling).
-    DECISION_SIG_LIMIT = 50
-    DECISION_SIG_PAGES = 4     # pages remontées en arrière (until) à la décision
-    DECISION_TX_BUDGET = 100   # getTransaction max à la décision (achat créateur/bundles inclus)
+    DECISION_SIG_LIMIT = 1000  # 1 appel getSignaturesForAddress(limit=1000) à la décision (1 crédit Helius)
+    DECISION_TX_BUDGET = 25    # getTransaction UNIQUEMENT sur les ~25 signatures les plus ANCIENNES
+                               # (achat créateur, snipers, bundles) — Helius à 1 crédit vs ~40 CU Alchemy
 
     async def _trades_loop(self) -> None:
         """Backfill des trades on-chain en tâche séparée (le flux WS couvre le live).
@@ -1067,34 +1069,35 @@ class Collector:
                 self.journal.append({"type": "trade_loop_error", "error": str(exc), "ts": time.time()})
 
     def _backfill_mint_now(self, mint, creator, ts) -> int:
-        """Backfill immédiat d'un coin AU franchissement du seuil de décision.
-
-        On remonte l'historique (pagination `until`, DECISION_SIG_PAGES pages) pour attraper
-        aussi les PREMIERS trades (achat créateur, bundles) : recent_signatures renvoie les
-        signatures de la plus récente à la plus ancienne, prendre seulement la 1re page
-        manquerait le début de l'historique. Budget : <= DECISION_TX_BUDGET getTransaction,
-        routé sur alchemy (Helius free réservé au polling)."""
-        inserted = 0
-        until = None
-        for _ in range(self.DECISION_SIG_PAGES):
-            sigs = self.rpc.recent_signatures(mint, limit=self.DECISION_SIG_LIMIT, until=until, prefer="alchemy")
-            if not sigs:
-                break
-            new_sigs = [
-                s for s in sigs
-                if not self.conn.execute(
-                    "SELECT 1 FROM trades WHERE signature=? AND mint=?", (s, mint)
-                ).fetchone()
-            ]
-            remaining = self.DECISION_TX_BUDGET - inserted
-            if remaining <= 0:
-                break
-            inserted += self._ingest_sigs(mint, creator, new_sigs, ts, remaining, prefer="alchemy")
-            if len(sigs) < self.DECISION_SIG_LIMIT:  # page partielle = début d'historique atteint
-                db.set_meta(self.conn, f"tsigdone_{mint}", "1")
-                break
-            until = sigs[-1]
-            db.set_meta(self.conn, f"tsig_{mint}", until)  # le backfill périodique continue d'ici
+        """Backfill immédiat d'un coin AU franchissement du seuil de décision — Phase 2.4 :
+        1 getSignaturesForAddress(limit=1000) routé sur HELIUS (1 crédit, ~40 CU économisés sur
+        Alchemy), puis getTransaction (1 crédit Helius) UNIQUEMENT sur les ~25 signatures les
+        PLUS ANCIENNES (achat du créateur, snipers, bundles) — les récentes sont déjà là via
+        le flux WS ou seront rattrapées par le backfill périodique.
+        sigs_total et launch_burst (nb de signatures dans les 3 premiers slots) sont gratuits
+        et stockés dans `signals`. Si les 1000 signatures sont atteintes -> couverture
+        incomplète (meta trade_coverage_incomplete_<mint>) -> bundles_count affiché « — »."""
+        sigs_meta = self.rpc.recent_signatures_meta(mint, limit=self.DECISION_SIG_LIMIT, prefer="helius")
+        sigs = [s["signature"] for s in sigs_meta if not s.get("err")]  # tx en erreur ignorées
+        db.insert_signal(self.conn, mint, ts, "sigs_total", float(len(sigs_meta)))
+        slots = [s.get("slot") or 0 for s in sigs_meta]
+        launch_burst = sum(1 for sl in slots if sl <= min(slots) + 2) if slots else 0
+        db.insert_signal(self.conn, mint, ts, "launch_burst", float(launch_burst))
+        complete = len(sigs_meta) < self.DECISION_SIG_LIMIT
+        db.set_meta(self.conn, f"trade_coverage_incomplete_{mint}", "0" if complete else "1")
+        new_sigs = [
+            s for s in sigs
+            if not self.conn.execute(
+                "SELECT 1 FROM trades WHERE signature=? AND mint=?", (s, mint)
+            ).fetchone()
+        ]
+        # les plus anciennes sont en FIN de liste (recent_signatures = récentes d'abord)
+        targets = new_sigs[-self.DECISION_TX_BUDGET:]
+        inserted = self._ingest_sigs(mint, creator, targets, ts, self.DECISION_TX_BUDGET, prefer="helius")
+        if sigs:
+            db.set_meta(self.conn, f"tsig_{mint}", sigs[-1])  # le backfill périodique continue d'ici
+            if complete:
+                db.set_meta(self.conn, f"tsigdone_{mint}", "1")  # début d'historique atteint
         self.conn.commit()
         return inserted
 

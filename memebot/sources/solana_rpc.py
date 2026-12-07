@@ -36,14 +36,20 @@ class SolanaRpcSource:
         return base64.b64decode(value["data"][0])
 
     def recent_signatures(self, mint: str, limit: int = 100, until: str = None, prefer: str = "helius") -> list:
-        """Signatures du compte courbe, les plus récentes d'abord. `until` = curseur de marche
-        arrière (pagination getSignaturesForAddress) pour récupérer l'historique même tard."""
+        """Signatures du compte courbe, les plus récentes d'abord (transactions en ERREUR exclues).
+        `until` = curseur de marche arrière (pagination) pour récupérer l'historique même tard."""
+        return [s["signature"] for s in self.recent_signatures_meta(mint, limit=limit, until=until, prefer=prefer)
+                if not s.get("err")]
+
+    def recent_signatures_meta(self, mint: str, limit: int = 100, until: str = None, prefer: str = "helius") -> list:
+        """Entrées complètes de getSignaturesForAddress : [{signature, slot, blockTime, err}, ...],
+        les plus récentes d'abord. Sert au backfill de décision (sigs_total, launch_burst)."""
         addr = self.bonding_curve_address(mint)
         opts = {"limit": limit}
         if until:
             opts["until"] = until
         result = self._post("getSignaturesForAddress", [addr, opts], prefer=prefer)
-        return [s["signature"] for s in result]
+        return result or []
 
     def get_transaction(self, signature: str, prefer: str = "helius"):
         # jsonParsed : la tx est renvoyée en JSON parsé (accountKeys en objets, data des instructions

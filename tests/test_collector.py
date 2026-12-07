@@ -326,12 +326,20 @@ class FakeRpcPoll:
             raise RuntimeError("429 Too Many Requests")
         return {m: self.curves.get(m) for m in mints}
 
-    def recent_signatures(self, mint, limit=100, until=None, prefer=None):
+    def recent_signatures_meta(self, mint, limit=100, until=None, prefer=None):
         self.sig_calls += 1
         self.sig_mints.append(mint)
         self.sig_until.append(until)
-        pages = self.sig_pages.get(mint, {})
-        return list(pages.get(until if until else "__recent__", []))
+        self.sig_prefers = getattr(self, "sig_prefers", []) + [prefer]
+        entries = self.sig_pages.get(mint, {}).get(until if until else "__recent__", [])
+        n = len(entries)
+        # slot croissant avec la récence : le plus ancien (fin de liste) a le plus petit slot
+        return [{"signature": s, "slot": 1_000_000 + (n - 1 - i), "blockTime": None, "err": None}
+                for i, s in enumerate(entries)]
+
+    def recent_signatures(self, mint, limit=100, until=None, prefer=None):
+        return [e["signature"] for e in self.recent_signatures_meta(mint, limit=limit, until=until, prefer=prefer)
+                if not e.get("err")]
 
     def get_transaction(self, sig, prefer=None):
         self.tx_calls.append(sig)
@@ -557,8 +565,8 @@ class TestWsTradeLoopFiltrageEtBatch(unittest.TestCase):
         self.assertEqual(row[0], 1)  # flag complété par le RPC malgré le doublon WS
 
     def test_decision_backfill_walks_back_to_first_trades(self):
-        # RÉGRESSION : à la décision, on remonte l'historique (until) pour attraper les
-        # premiers trades (créateur/bundles), pas seulement les 50 plus récents
+        # Phase 2.4 : 1 appel getSignaturesForAddress(limit=1000) sur HELIUS, puis getTransaction
+        # UNIQUEMENT sur les 25 signatures les plus ANCIENNES (achat créateur/snipers/bundles)
         import time
         from memebot import txparse
         from tests.test_txparse import make_tx, pump_ix
@@ -566,17 +574,34 @@ class TestWsTradeLoopFiltrageEtBatch(unittest.TestCase):
         mint = "H1"
         db.insert_coin(conn, mint, "H", "H", "cr", 1000.0, curve_type="standard")
         col.rpc = FakeRpcPoll(curves={})
-        col.DECISION_SIG_LIMIT = 2
-        col.rpc.sig_pages = {mint: {"__recent__": ["s3", "s2"], "s2": ["s1", "s0"]}}
-        col.rpc.txs = {s: make_tx([pump_ix(txparse.BUY_DISCRIMINATOR, 1_000_000, 100_000_000)])
-                       for s in ("s0", "s1", "s2", "s3")}
+        sigs = [f"s{i}" for i in range(60)]  # s0 = plus ancienne, s59 = plus récente
+        col.rpc.sig_pages = {mint: {"__recent__": list(reversed(sigs))}}  # récentes d'abord
+        col.rpc.txs = {s: make_tx([pump_ix(txparse.BUY_DISCRIMINATOR, 1_000_000, 100_000_000)]) for s in sigs}
         now = time.time()
-        for s in ("s0", "s1", "s2", "s3"):
+        for s in sigs:
             col.rpc.txs[s]["blockTime"] = now - 10
         n = col._backfill_mint_now(mint, "cr", now)
-        self.assertEqual(n, 4)
-        self.assertEqual(sorted(col.rpc.tx_calls), ["s0", "s1", "s2", "s3"])  # historique complet
-        self.assertEqual(db.get_meta(conn, f"tsig_{mint}"), "s0")  # curseur posé sur le plus ancien
+        self.assertEqual(n, 25)  # seulement les 25 plus anciennes
+        self.assertEqual(sorted(col.rpc.tx_calls), sorted(sigs[:25]))
+        self.assertEqual(col.rpc.sig_prefers, ["helius"])  # routé Helius (1 crédit vs ~40 CU Alchemy)
+        self.assertEqual(db.get_meta(conn, f"tsig_{mint}"), "s0")   # curseur sur la plus ancienne
+        self.assertEqual(db.get_meta(conn, f"tsigdone_{mint}"), "1")  # 60 < 1000 -> historique complet
+        sig = dict(conn.execute("SELECT name, value FROM signals WHERE mint=?", (mint,)).fetchall())
+        self.assertEqual(sig["sigs_total"], 60.0)
+        self.assertEqual(sig["launch_burst"], 3.0)  # 3 premiers slots
+
+    def test_backfill_coverage_incomplete_si_1000_sigs(self):
+        # Phase 2.4 : si les 1000 signatures sont atteintes -> couverture incomplète (flag meta)
+        import time
+        col, conn, journal = make_collector(FakeDex({}))
+        mint = "H2"
+        db.insert_coin(conn, mint, "H", "H", "cr", 1000.0, curve_type="standard")
+        col.rpc = FakeRpcPoll(curves={})
+        col.rpc.sig_pages = {mint: {"__recent__": [f"s{i}" for i in range(1000)]}}
+        col.rpc.txs = {}
+        col._backfill_mint_now(mint, "cr", time.time())
+        self.assertEqual(db.get_meta(conn, f"trade_coverage_incomplete_{mint}"), "1")
+        self.assertIsNone(db.get_meta(conn, f"tsigdone_{mint}"))
 
     def test_decision_stores_chain_holder_stats(self):
         # à la décision 12k$, les stats holders on-chain (même instant) sont stockées dans le snapshot
