@@ -51,3 +51,29 @@ class TestDotenv(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRugEnvSettings(unittest.TestCase):
+    def test_rug_vars_du_env_sont_lues(self):
+        # RÉGRESSION 07/12 : Settings n'avait AUCUN champ rug_* -> getattr(s, 'rug_*', default)
+        # dans rug.py retournait toujours le défaut du code, le .env RUG_* était ignoré
+        import importlib
+        import os
+        import memebot.config as cfg
+        os.environ["RUG_BUNDLE_MAX"] = "-1"
+        os.environ["RUG_FEES_MIN_SOL"] = "0"
+        os.environ["RUG_SEEN_BEFORE_MIN"] = "9999"
+        try:
+            importlib.reload(cfg)
+            s = cfg.Settings()
+            self.assertEqual(s.rug_bundle_max, -1)
+            self.assertEqual(s.rug_fees_min_sol, 0.0)
+            self.assertEqual(s.rug_seen_before_min, 9999)
+            self.assertEqual(s.rug_creator_rug_hist_min, 1)   # défaut : gardé actif
+            self.assertEqual(s.rug_dust_wallet_max, 0.5)       # défaut
+            self.assertTrue(s.velocity_filter_enabled)
+            self.assertEqual(s.velocity_mcap_usd, 6000.0)
+        finally:
+            for k in ("RUG_BUNDLE_MAX", "RUG_FEES_MIN_SOL", "RUG_SEEN_BEFORE_MIN"):
+                os.environ.pop(k, None)
+            importlib.reload(cfg)

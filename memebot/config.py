@@ -150,6 +150,22 @@ class Settings:
     min_alerts_for_verdict: int = _env_int("MIN_ALERTS_FOR_VERDICT", 10)
     lift_min: float = _env_float("LIFT_MIN", 2.0)
 
+    # Filtre de vélocité (collecte 2) — champs EXPLICITES : sans eux, getattr(s, ...) dans
+    # collector.py/rug.py retombait toujours sur la valeur par défaut du code et le .env
+    # était ignoré (bug trouvé le 07/12 : le recalibrage RUG_* n'était jamais appliqué).
+    velocity_filter_enabled: bool = _env_bool("VELOCITY_FILTER_ENABLED", True)
+    velocity_mcap_usd: float = _env_float("VELOCITY_MCAP_USD", 6000.0)
+    velocity_window_s: float = _env_float("VELOCITY_WINDOW_S", 300.0)
+    # Rug-check au franchissement du 1er seuil (12k$) -> status='rug'
+    rug_creator_share_max: float = _env_float("RUG_CREATOR_SHARE_MAX", 0.25)
+    rug_top10_max: float = _env_float("RUG_TOP10_MAX", 0.55)
+    rug_fees_min_sol: float = _env_float("RUG_FEES_MIN_SOL", 2.0)
+    rug_dust_wallet_max: float = _env_float("RUG_DUST_WALLET_MAX", 0.5)
+    rug_fresh_holdings_max: float = _env_float("RUG_FRESH_HOLDINGS_MAX", 0.9)
+    rug_bundle_max: int = _env_int("RUG_BUNDLE_MAX", 0)  # -1 = règle bundle désactivée (recalibrage 07/12 : AUC 0,29)
+    rug_seen_before_min: int = _env_int("RUG_SEEN_BEFORE_MIN", 2)  # 9999 = désactivé (lift 0,65)
+    rug_creator_rug_hist_min: int = _env_int("RUG_CREATOR_RUG_HIST_MIN", 1)  # gardé actif (lift 1,47)
+
     journal_keep_days: int = _env_int("JOURNAL_KEEP_DAYS", 60)
     journal_max_mb: int = _env_int("JOURNAL_MAX_MB", 12000)
 
