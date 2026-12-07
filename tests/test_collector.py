@@ -354,6 +354,10 @@ class FakeRpcPoll:
     def get_token_largest_accounts(self, mint, limit=20, prefer=None):
         return getattr(self, "largest_accounts", {}).get(mint, [])[:limit]
 
+    def get_token_accounts_by_mint(self, mint, token_program=None, limit=1000, prefer=None):
+        # défaut : DAS "vide" -> le code retombe sur getTokenLargestAccounts
+        return getattr(self, "token_accounts", {}).get(mint, [])
+
     def get_token_account_balance(self, ata, prefer=None):
         return getattr(self, "ata_balances", {}).get(ata, 0)
 
@@ -1414,3 +1418,65 @@ class TestPhase1Brief(unittest.TestCase):
         self.assertTrue(any(e.get("type") == "alert_suppressed_incomplete"
                             and e.get("reason") == "enrich_ok=0" for e in journal.events))
         self.assertFalse(any(e.get("type") == "alert_sent" for e in journal.events))
+
+
+class TestDasHoldersChain(unittest.TestCase):
+    """Phase 2.1 : holders_chain (nb de holders on-chain) lu via DAS getProgramAccounts à la
+    décision (Helius free, ~11 crédits), stocké dans le snapshot ; repli getTokenLargestAccounts."""
+    MINT = "So11111111111111111111111111111111111111112"
+    CREATOR = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+
+    def _col(self, rtr=800_000_000_000_000):
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = FakeRpcPoll(curves={})
+        col.rpc.lamports = 2_039_280 + 8_000_000_000
+        col.rpc.curves[self.MINT] = make_account(1_073_000_000_000_000, 30_000_000_000, rtr, 0,
+                                                  bonding.STANDARD_SUPPLY_RAW)
+        db.insert_coin(conn, self.MINT, "C", "C", self.CREATOR, 1000.0, curve_type="standard")
+        col.dexscreener = FakeDex({self.MINT: 13000.0})
+        return col, conn, journal
+
+    def _decide(self, col):
+        raw = make_account(3_300_000_000_000, 30_000_000_000, 0, 0, bonding.STANDARD_SUPPLY_RAW)
+        col.process_coin(self.MINT, 2000.0, raw, dex_fallback=True)
+
+    def test_holders_chain_via_das_stocke(self):
+        col, conn, journal = self._col()
+        curve_pda = col.rpc.bonding_curve_address(self.MINT)
+        curve_ata = bonding.token_account_address(curve_pda, self.MINT, bonding.TOKEN_2022_PROGRAM_ID)
+        # supply vendue = 1e15 - 8e14 = 2e14 ; 3 holders + la curve (exclue)
+        col.rpc.token_accounts = {self.MINT: [
+            {"owner": curve_ata, "amount_raw": 800_000_000_000_000},
+            {"owner": self.CREATOR, "amount_raw": 100_000_000_000_000},
+            {"owner": "w1", "amount_raw": 60_000_000_000_000},
+            {"owner": "w2", "amount_raw": 40_000_000_000_000},
+        ]}
+        self._decide(col)
+        row = conn.execute(
+            "SELECT holders_chain, top10_weight_chain, creator_share_chain FROM snapshots "
+            "WHERE mint=? AND trigger='mcap_12000'", (self.MINT,)
+        ).fetchone()
+        self.assertEqual(row[0], 3)                        # curve exclue
+        self.assertAlmostEqual(row[1], 1.0, places=9)      # (100+60+40)/200
+        self.assertAlmostEqual(row[2], 0.5, places=9)      # 100/200
+
+    def test_repli_largest_accounts_si_das_indisponible(self):
+        col, conn, journal = self._col()
+        def boom(mint, **kw):
+            raise RuntimeError("DAS 402")
+        col.rpc.get_token_accounts_by_mint = boom
+        rtr = 800_000_000_000_000
+        curve_pda = col.rpc.bonding_curve_address(self.MINT)
+        curve_ata = bonding.token_account_address(curve_pda, self.MINT, bonding.TOKEN_2022_PROGRAM_ID)
+        col.rpc.largest_accounts = {self.MINT: [
+            {"address": curve_ata, "amount_raw": rtr},
+            {"address": "w0", "amount_raw": 150_000_000_000_000},
+            {"address": "w1", "amount_raw": 50_000_000_000_000},
+        ]}
+        self._decide(col)
+        row = conn.execute(
+            "SELECT holders_chain, top10_weight_chain FROM snapshots "
+            "WHERE mint=? AND trigger='mcap_12000'", (self.MINT,)
+        ).fetchone()
+        self.assertIsNone(row[0])                          # pas de DAS -> NULL, pas 0
+        self.assertAlmostEqual(row[1], 1.0, places=9)      # repli getTokenLargestAccounts OK

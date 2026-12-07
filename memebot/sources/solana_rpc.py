@@ -77,6 +77,31 @@ class SolanaRpcSource:
         value = result.get("value")
         return value.get("owner") if value else None
 
+    def get_token_accounts_by_mint(self, mint: str, token_program: str = None,
+                                   limit: int = 1000, prefer: str = "helius") -> list:
+        """TOUS les comptes token d'un mint via DAS getProgramAccounts (Helius free : 10 crédits,
+        2 req/s) : filtre memcmp sur le mint (offset 0) + dataSize 165 (SPL et Token-2022).
+        Retourne [{owner (base58, data[32:64]), amount_raw (u64 LE, data[64:72])}].
+        Sert à holders_chain (nb de holders) à la décision — Phase 2.1 du brief."""
+        from ..bonding import TOKEN_2022_PROGRAM_ID
+        from ..txparse import b58encode
+        prog = token_program or TOKEN_2022_PROGRAM_ID  # pump.fun = Token-2022
+        result = self._post("getProgramAccounts", [
+            prog,
+            {"encoding": "base64", "limit": limit,
+             "filters": [{"memcmp": {"offset": 0, "bytes": mint}}, {"dataSize": 165}]},
+        ], prefer=prefer)
+        out = []
+        for entry in result or []:
+            acc = entry.get("account") or {}
+            data = acc.get("data") or ["", "base64"]
+            raw = base64.b64decode(data[0]) if data and data[0] else b""
+            if len(raw) < 72:
+                continue
+            out.append({"owner": b58encode(raw[32:64]),
+                        "amount_raw": int.from_bytes(raw[64:72], "little")})
+        return out
+
     def get_token_largest_accounts(self, mint: str, limit: int = 20, prefer: str = "helius") -> list:
         """Top comptes du mint : [{"address", "amount_raw"}] (getTokenLargestAccounts, ~10 crédits).
 

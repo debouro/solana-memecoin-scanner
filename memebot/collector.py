@@ -479,6 +479,7 @@ class Collector:
                 creator_rug_history=(rep or {}).get("creator_rug_history") if is_dec else None,
                 velocity_usd_min=velocity_usd_min if is_dec else None,
                 time_to_threshold_s=time_to_thr if is_dec else None,
+                holders_chain=(chain or {}).get("holders_chain") if is_dec else None,
             )
             self.journal.append({"type": "snapshot", "mint": mint, "trigger": trigger.label,
                                  "mcap_usd": mcap_usd, "price_usd": price_usd, "ts": trigger.at_ts})
@@ -561,14 +562,23 @@ class Collector:
         except Exception as exc:
             self.journal.append({"type": "enrich_error", "mint": mint, "field": "dust", "error": str(exc), "ts": ts})
         chain = None
+        crow = self.conn.execute("SELECT creator FROM coins WHERE mint=?", (mint,)).fetchone()
+        creator_ch = crow[0] if crow else None
         try:
-            # Stats holders ON-CHAIN au même instant t (getTokenLargestAccounts + ATA créateur),
-            # pour comparer/remplacer les stats dérivées des trades dans le rug-check.
-            from .audit_holders import chain_holder_stats
-            crow = self.conn.execute("SELECT creator FROM coins WHERE mint=?", (mint,)).fetchone()
-            chain = chain_holder_stats(self.rpc, mint, crow[0] if crow else None)
-            if chain.get("error"):
+            # Phase 2.1 : stats holders ON-CHAIN COMPLÈTES au même instant t via DAS
+            # getProgramAccounts (Helius free, ~11 crédits) -> holders_chain en plus de
+            # top10/creator_share. Repli : getTokenLargestAccounts (holders_chain NULL).
+            from .audit_holders import chain_holder_stats, das_holder_stats
+            try:
+                chain = das_holder_stats(self.rpc, mint, creator_ch)
+                if chain.get("error"):
+                    chain = None
+            except Exception:
                 chain = None
+            if chain is None:
+                chain = chain_holder_stats(self.rpc, mint, creator_ch)
+                if chain.get("error"):
+                    chain = None
         except Exception as exc:
             self.journal.append({"type": "enrich_error", "mint": mint, "field": "chain", "error": str(exc), "ts": ts})
             chain = None
@@ -808,7 +818,7 @@ class Collector:
                 self.journal.append({"type": "alert_error", "mint": mint, "error": str(exc), "ts": ts})
             return
         snaps = self.conn.execute(
-            "SELECT mcap_usd, holders, top10_weight, creator_share, ts, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, top10_weight_chain, creator_share_chain, velocity_usd_min "
+            "SELECT mcap_usd, holders, top10_weight, creator_share, ts, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, top10_weight_chain, creator_share_chain, velocity_usd_min, holders_chain "
             "FROM snapshots WHERE mint=? ORDER BY ts DESC LIMIT 2",
             (mint,),
         ).fetchall()
@@ -824,7 +834,7 @@ class Collector:
             dt_min = (snaps[0][4] - snaps[1][4]) / 60.0
             if dt_min > 0:
                 velocity_usd_min = (snaps[0][0] - snaps[1][0]) / dt_min
-        last = snaps[0] if snaps else (None,) * 12
+        last = snaps[0] if snaps else (None,) * 13
         threshold = self.s.mcap_thresholds_usd[0]
         info = {
             "name": row[0] if row else None,
@@ -841,7 +851,8 @@ class Collector:
             "profile": "Rally",
             "zone_mcap_usd": threshold,
             "velocity_usd_min": velocity_usd_min,
-            "holders": last[1],
+            # holders on-chain (DAS) prioritaire, repli sur le comptage depuis les trades
+            "holders": (last[12] if last[12] is not None else last[1]),
             # priorité aux valeurs on-chain (même instant), repli sur les stats trades
             "top10_pct": ((last[9] if last[9] is not None else last[2]) * 100)
                          if (last[9] is not None or last[2] is not None) else None,

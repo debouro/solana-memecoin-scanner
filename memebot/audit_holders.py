@@ -79,6 +79,53 @@ def chain_holder_stats(rpc, mint: str, creator: str | None) -> dict:
     return {"top10_weight": top10, "creator_share": creator_share, "error": None}
 
 
+def das_holder_stats(rpc, mint: str, creator: str | None) -> dict:
+    """Stats on-chain COMPLÈTES à l'instant présent via DAS getProgramAccounts (Helius free,
+    ~11 crédits : 1 getAccountInfo pour le programme du mint + 1 getProgramAccounts limit 1000) :
+    - holders_chain   : nb d'owners distincts avec solde > 0, hors bonding curve (PDA + ses 2 ATA)
+    - top10_weight    : part du top 10 sur la supply vendue (total_supply - real_token_reserves)
+    - creator_share   : solde du compte du créateur / supply vendue (lu directement dans la liste,
+      sans appel ATA supplémentaire)
+    Phase 2.1 du brief. Repli si DAS indisponible : chain_holder_stats (getTokenLargestAccounts,
+    holders_chain reste NULL)."""
+    raw = rpc.get_bonding_curve(mint)
+    if not raw:
+        return {"holders_chain": None, "top10_weight": None, "creator_share": None, "error": "courbe illisible"}
+    bc = bonding.parse_bonding_curve(raw)
+    if bc.complete:
+        return {"holders_chain": None, "top10_weight": None, "creator_share": None,
+                "error": "courbe complete (migre)"}
+    sold = bc.token_total_supply - bc.real_token_reserves
+    if sold <= 0:
+        return {"holders_chain": None, "top10_weight": None, "creator_share": None, "error": "rien de vendu"}
+    mint_owner = None
+    try:
+        mint_owner = rpc.get_account_owner(mint, prefer="alchemy")
+    except Exception:
+        pass
+    token_prog = mint_owner if mint_owner in (bonding.SPL_TOKEN_PROGRAM_ID, bonding.TOKEN_2022_PROGRAM_ID) else bonding.TOKEN_2022_PROGRAM_ID
+    curve_addr = rpc.bonding_curve_address(mint)
+    excluded = {
+        curve_addr,
+        bonding.token_account_address(curve_addr, mint, bonding.SPL_TOKEN_PROGRAM_ID),
+        bonding.token_account_address(curve_addr, mint, bonding.TOKEN_2022_PROGRAM_ID),
+    }
+    accs = [a for a in rpc.get_token_accounts_by_mint(mint, token_program=token_prog, limit=1000, prefer="helius")
+            if a["owner"] not in excluded]
+    live = [a for a in accs if a["amount_raw"] > 0]
+    if not live:
+        # DAS vide -> on laisse le repli getTokenLargestAccounts décider (holders_chain NULL)
+        return {"holders_chain": None, "top10_weight": None, "creator_share": None, "error": "aucun compte"}
+    holders_chain = len({a["owner"] for a in live})
+    amounts = sorted((a["amount_raw"] for a in live), reverse=True)
+    top10 = sum(amounts[:10]) / sold if amounts else None
+    creator_share = None
+    if creator:
+        cbal = sum(a["amount_raw"] for a in live if a["owner"] == creator)
+        creator_share = cbal / sold
+    return {"holders_chain": holders_chain, "top10_weight": top10, "creator_share": creator_share, "error": None}
+
+
 def audit_holders(conn, rpc, limit: int = 50, hours: float = 6.0, now: float | None = None) -> dict:
     """Compare, pour les `limit` derniers coins passés à 12k$ (fenêtre `hours`),
     les stats trades (à t_decision) vs on-chain (maintenant)."""
