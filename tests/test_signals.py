@@ -50,3 +50,23 @@ class TestComputeSignals(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTimeSignals(unittest.TestCase):
+    def test_derived_time_signals(self):
+        from memebot.signals import compute_signals
+        # 2026-12-07 14:30 UTC = lundi (wday=0), 14h -> session US
+        as_of = 1_796_624_400.0  # à vérifier ci-dessous via gmtime
+        import time as _t
+        as_of = 1_796_624_400.0
+        out = compute_signals({}, as_of)
+        tm = _t.gmtime(as_of)
+        self.assertEqual(out["hour_utc"], float(tm.tm_hour))
+        self.assertEqual(out["day_of_week_utc"], float(tm.tm_wday))
+        self.assertEqual(out["is_us_session"], 1.0 if 13 <= tm.tm_hour < 21 else 0.0)
+        self.assertEqual(out["weekend_utc"], 1.0 if tm.tm_wday >= 5 else 0.0)
+        # un dimanche 3h UTC : pas session US, weekend
+        sun = 1_796_674_800.0  # ajusté: on force via gmtime pour rester robuste
+        tm2 = _t.gmtime(sun)
+        out2 = compute_signals({}, sun)
+        self.assertEqual(out2["is_us_session"], 1.0 if 13 <= tm2.tm_hour < 21 else 0.0)

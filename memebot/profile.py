@@ -57,6 +57,21 @@ def gem_profile(conn) -> dict:
 
     # stats par feature
     names = sorted({k for f in feats.values() for k in f})
+    def _best_lift(pairs):
+        # seuil médian, meilleur des deux côtés : (lift, direction, thr, precision)
+        nums = [v for _, v in pairs]
+        thr = sorted(nums)[len(nums) // 2]
+        best = None
+        for ge in (True, False):
+            group = [m for m, v in pairs if (v >= thr) == ge]
+            if not group or baseline <= 0:
+                continue
+            prec = sum(1 for m in group if labeled[m]["label"] == "gem") / len(group)
+            lift = prec / baseline
+            if best is None or lift > best[0]:
+                best = (lift, ">= thr" if ge else "< thr", thr, prec)
+        return best
+
     rows = []
     for name in names:
         vals = [(m, feats[m][name]) for m in labeled if feats[m].get(name) is not None]
@@ -67,20 +82,13 @@ def gem_profile(conn) -> dict:
             continue  # feature constante : aucun pouvoir discriminant
         gems = [v for m, v in vals if labeled[m]["label"] == "gem"]
         dead = [v for m, v in vals if labeled[m]["label"] == "dead"]
-        thr = sorted(nums)[len(nums) // 2]  # médiane
-        hi = [m for m, v in vals if v >= thr]
-        lo = [m for m, v in vals if v < thr]
-        best = None
-        for group, direction in ((hi, ">= thr"), (lo, "< thr")):
-            if not group or baseline <= 0:
-                continue
-            prec = sum(1 for m in group if labeled[m]["label"] == "gem") / len(group)
-            lift = prec / baseline
-            if best is None or lift > best[0]:
-                best = (lift, direction, thr, prec)
+        best = _best_lift(vals)
         if best is None:
             continue
         lift, direction, thr, prec = best
+        # IC95 bootstrap du lift (même porte que rug_eval : retenir si borne inf > 1)
+        from .rug_eval import _bootstrap_ci
+        lift_ci = _bootstrap_ci(vals, lambda s: (_best_lift(s) or (0.0,))[0], n_boot=200, seed=42)
         rows.append({
             "name": name,
             "coverage": len(vals),
@@ -90,6 +98,7 @@ def gem_profile(conn) -> dict:
             "direction": direction,
             "precision": prec,
             "lift": lift,
+            "lift_ci": lift_ci,
         })
     rows.sort(key=lambda r: r["lift"], reverse=True)
     return {"total": total, "winners": winners, "baseline": baseline, "features": rows}
@@ -103,21 +112,26 @@ def format_profile(report: dict) -> str:
         f"(hasard = {report['baseline'] * 100:.0f} %)",
         "Features classées par lift (seuil médian) :",
         "",
-        f"{'feature':<28} {'couv.':>5} {'moy gem':>9} {'moy dead':>9} {'seuil':>10} {'lift':>5}",
+        f"{'feature':<28} {'couv.':>5} {'moy gem':>9} {'moy dead':>9} {'seuil':>10} {'lift':>5} {'IC95':>13}",
     ]
     for r in report["features"][:15]:
         mg = f"{r['mean_gem']:.3g}" if r["mean_gem"] is not None else "—"
         md = f"{r['mean_dead']:.3g}" if r["mean_dead"] is not None else "—"
         seuil = f"{r['direction']}{format(r['seuil'], '.4g')}"
+        ci = r.get("lift_ci")
+        ci_s = f"{ci[0]:.2f}-{ci[1]:.2f}" if ci and ci[0] is not None else "—"
         lines.append(
-            f"{r['name'][:28]:<28} {r['coverage']:>5} {mg:>9} {md:>9} {seuil:>10} {r['lift']:>5.2f}"
+            f"{r['name'][:28]:<28} {r['coverage']:>5} {mg:>9} {md:>9} {seuil:>10} {r['lift']:>5.2f} {ci_s:>13}"
         )
     if report["features"]:
         top = report["features"][0]
+        ci = top.get("lift_ci")
+        ci_s = f", IC95 {ci[0]:.2f}-{ci[1]:.2f}" if ci and ci[0] is not None else ""
         lines += [
             "",
             f"🏆 Critère le plus discriminant : {top['name']} "
-            f"({top['direction']} {top['seuil']:.4g}, lift {top['lift']:.2f})",
+            f"({top['direction']} {top['seuil']:.4g}, lift {top['lift']:.2f}{ci_s})",
+            "Porte de confiance (comme rug_eval) : retenir une feature seulement si IC95 du lift > 1.",
         ]
     else:
         lines.append("(aucune feature discriminante trouvée)")

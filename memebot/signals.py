@@ -20,6 +20,9 @@ SIGNAL_NAMES = (
     "name_duplicates",
     "has_social",
     "hour_utc",
+    "day_of_week_utc",   # 0=lundi .. 6=dimanche (dérivé gratuit du timestamp de décision)
+    "is_us_session",     # 1 si 13h<=h<21h UTC (session US), sinon 0
+    "weekend_utc",       # 1 si samedi/dimanche UTC
     "market_heat_crossings_1h",
 )
 
@@ -41,6 +44,10 @@ def compute_signals(events: dict, as_of: float) -> dict:
     if created is not None and created <= as_of:
         out["time_to_threshold_s"] = float(as_of - created)
     out["hour_utc"] = float(time.gmtime(as_of).tm_hour)
+    _tm = time.gmtime(as_of)
+    out["day_of_week_utc"] = float(_tm.tm_wday)
+    out["is_us_session"] = 1.0 if 13 <= _tm.tm_hour < 21 else 0.0
+    out["weekend_utc"] = 1.0 if _tm.tm_wday >= 5 else 0.0
 
     def velocity(window_s: float):
         recent = [
