@@ -691,19 +691,22 @@ class Collector:
         top10 = top10_weight_chain if top10_weight_chain is not None else hstats.get("top10_weight")
         creator_share = creator_share_chain if creator_share_chain is not None else hstats.get("creator_share")
         # Mode "rugcheck" : le verdict vient du score RugCheck (score >= seuil -> rug).
-        # Fallback : si RugCheck est indisponible (score None) -> nos propres règles is_rug.
+        # PAS de fallback : si RugCheck ne répond pas (score None) -> PAS de flag (test pur).
+        # Rebasculer sur nos règles : RUG_MODE=own dans le .env.
         mode = getattr(self.s, "rug_mode", "own")
         rc_score = (rugcheck or {}).get("score")
-        if mode == "rugcheck" and rc_score is not None:
+        if mode == "rugcheck":
             thr = getattr(self.s, "rugcheck_rug_score", 50)
-            is_rug = rc_score >= thr
-            reasons = [f"rugcheck_score={rc_score}"] if is_rug else []
-            self.journal.append({"type": "rugcheck_verdict", "mint": mint, "mode": mode,
-                                 "score": rc_score, "rug": is_rug, "ts": ts})
+            if rc_score is None:
+                is_rug, reasons = False, []
+                self.journal.append({"type": "rugcheck_verdict", "mint": mint, "mode": "rugcheck_unavailable",
+                                     "score": None, "rug": None, "ts": ts})
+            else:
+                is_rug = rc_score >= thr
+                reasons = [f"rugcheck_score={rc_score}"] if is_rug else []
+                self.journal.append({"type": "rugcheck_verdict", "mint": mint, "mode": "rugcheck",
+                                     "score": rc_score, "rug": is_rug, "ts": ts})
         else:
-            if mode == "rugcheck":
-                self.journal.append({"type": "rugcheck_verdict", "mint": mint, "mode": "fallback_own",
-                                     "score": None, "ts": ts})
             is_rug, reasons = rug_mod.is_rug(
                 creator_share=creator_share,
                 top10_weight=top10,
@@ -961,8 +964,15 @@ class Collector:
             for (mint,) in self.conn.execute("SELECT mint FROM coins WHERE status='active'").fetchall():
                 db.add_gap(self.conn, mint=mint, start_ts=gap[0], end_ts=gap[1], kind=kind)
             self.journal.append({"type": "gap", "start": gap[0], "end": gap[1], "ts": ts})
+        # Correction T->T+30 min : les coins flaggés 'rug' avec une décision 12k$ récente
+        # (< 30 min) restent sondés pour les PRIX -> la ground truth dd_15m d'eval-rugs
+        # reste calculable même sur les coins qu'on a filtrés.
+        decision_label = f"mcap_{int(self.s.mcap_thresholds_usd[0])}"
         tracked_rows = self.conn.execute(
-            "SELECT mint, created_at FROM coins WHERE status='active' ORDER BY created_at"
+            "SELECT mint, created_at FROM coins WHERE status='active' "
+            "OR (status='rug' AND mint IN (SELECT DISTINCT mint FROM snapshots WHERE trigger=? AND ts > ?)) "
+            "ORDER BY created_at",
+            (decision_label, ts - 1800),
         ).fetchall()
         tracked = [r[0] for r in tracked_rows]
         tracked_set = set(tracked)
@@ -1223,12 +1233,17 @@ class Collector:
         Curseur de marche arrière (`until`, stocké en meta tsig_<mint>) : même si un coin n'est
         sondé que tardivement (round-robin), on remonte son historique signature par signature ->
         aucun trade de lancement n'est perdu (le flux WS trades peut être down)."""
+        # Correction T->T+30 min : les coins 'rug' avec une décision 12k$ < 30 min restent
+        # backfillés (trades) -> creator_sold_10m de la ground truth reste mesurable.
+        decision_label = f"mcap_{int(self.s.mcap_thresholds_usd[0])}"
         rows = self.conn.execute(
-            "SELECT mint, creator FROM coins WHERE status IN ('active','migrated') AND (curve_type IS NULL OR curve_type='standard') AND ("
+            "SELECT mint, creator FROM coins WHERE (status IN ('active','migrated') OR mint IN "
+            "(SELECT DISTINCT mint FROM snapshots WHERE trigger=? AND ts > ?)) "
+            "AND (curve_type IS NULL OR curve_type='standard') AND ("
             "  created_at > ?"
             "  OR mint IN (SELECT DISTINCT mint FROM snapshots WHERE ts > ?)"
             ") ORDER BY created_at DESC",
-            (ts - 7200, ts - 21600),
+            (decision_label, ts - 1800, ts - 7200, ts - 21600),
         ).fetchall()
         # Ciblage collecte 2 : on ne backfill les trades que des coins ayant franchi le seuil de
         # vélocité (6k$) — les autres sont 'out' et ne nous intéressent pas (économie de crédits RPC).
