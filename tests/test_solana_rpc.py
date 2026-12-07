@@ -49,3 +49,39 @@ class TestGetMintAuthorities(unittest.TestCase):
         src = make_source(mint_account("AutreProgramme111111111111111111111111111"))
         with self.assertRaises(ValueError):
             src.get_mint_authorities(MINT)
+
+
+class TestGetTokenAccountsByMint(unittest.TestCase):
+    MINT = "So11111111111111111111111111111111111111112"
+
+    def test_filtre_memcmp_sans_datasize(self):
+        # RÉGRESSION : un filtre dataSize 165 excluait les comptes Token-2022 AVEC extensions
+        # -> sous-comptage des holders (holders_chain=1 au lieu de 14) et creator_share_chain=0
+        captured = {}
+
+        class S:
+            def post(self, url, json=None, timeout=None):
+                captured.update(json or {})
+                return FakeResponse(200, {"jsonrpc": "2.0", "id": 1, "result": []})
+
+        src = SolanaRpcSource(["https://x"], PROGRAM, 5.0, session=S())
+        src.get_token_accounts_by_mint(self.MINT, limit=1000)
+        params = captured["params"]
+        self.assertEqual(params[0], TOKEN_2022_PROGRAM_ID)
+        self.assertEqual(params[1]["filters"], [{"memcmp": {"offset": 0, "bytes": self.MINT}}])
+        self.assertEqual(params[1]["limit"], 1000)
+
+    def test_parse_compte_token2022_avec_extension(self):
+        # compte > 165 octets (extension) : le layout de base reste aux mêmes offsets
+        owner = bytes(range(32, 64))
+        data = bytes(32) + owner + struct.pack("<Q", 123456789) + bytes(100)  # 172 octets
+        entry = {"pubkey": "x", "account": {
+            "data": [base64.b64encode(data).decode(), "base64"],
+            "owner": TOKEN_2022_PROGRAM_ID}}
+        payload = {"jsonrpc": "2.0", "id": 1, "result": [entry]}
+        src = SolanaRpcSource(["https://x"], PROGRAM, 5.0,
+                              session=FakeSession([FakeResponse(200, payload)]))
+        out = src.get_token_accounts_by_mint(self.MINT)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["amount_raw"], 123456789)
+        self.assertEqual(len(out[0]["owner"]), 44)  # base58

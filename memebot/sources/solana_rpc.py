@@ -80,7 +80,10 @@ class SolanaRpcSource:
     def get_token_accounts_by_mint(self, mint: str, token_program: str = None,
                                    limit: int = 1000, prefer: str = "helius") -> list:
         """TOUS les comptes token d'un mint via DAS getProgramAccounts (Helius free : 10 crédits,
-        2 req/s) : filtre memcmp sur le mint (offset 0) + dataSize 165 (SPL et Token-2022).
+        2 req/s) : filtre memcmp sur le mint (offset 0) UNIQUEMENT — PAS de dataSize 165 :
+        les comptes Token-2022 avec extensions font plus de 165 octets et seraient exclus
+        (sous-comptage des holders, creator_share_chain à 0). Le layout de base (mint/owner/
+        amount) est aux mêmes offsets avec ou sans extensions.
         Retourne [{owner (base58, data[32:64]), amount_raw (u64 LE, data[64:72])}].
         Sert à holders_chain (nb de holders) à la décision — Phase 2.1 du brief."""
         from ..bonding import TOKEN_2022_PROGRAM_ID
@@ -89,7 +92,7 @@ class SolanaRpcSource:
         result = self._post("getProgramAccounts", [
             prog,
             {"encoding": "base64", "limit": limit,
-             "filters": [{"memcmp": {"offset": 0, "bytes": mint}}, {"dataSize": 165}]},
+             "filters": [{"memcmp": {"offset": 0, "bytes": mint}}]},
         ], prefer=prefer)
         out = []
         for entry in result or []:
