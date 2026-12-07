@@ -1192,8 +1192,9 @@ class Collector:
     # routé sur alchemy (Helius free 1M/mo réservé au polling).
     DECISION_SIG_LIMIT = 1000  # 1 appel getSignaturesForAddress(limit=1000) à la décision (10 crédits Helius)
     DECISION_TX_BUDGET = 25    # getTransaction sur les 25 plus ANCIENNES + les 25 plus RÉCENTES
-    DECISION_TX_ALL = 500      # collecte 3 (logs per-coin) : à la décision, on traduit JUSQU'À
-                               # 500 signatures non vues -> historique COMPLET à t0 (1 crédit/tx)
+    DECISION_TX_ALL = 200      # collecte 3 (logs per-coin) : à la décision, on traduit JUSQU'À
+                               # 200 signatures non vues (1 crédit/tx). 500 explosait le rate limit
+                               # Helius (429 en rafale, vu en live 08/12) -> 200 + pacing.
                                # (achat créateur/snipers/bundles + la poussée 6k->12k$ ; le flux WS
                                # trades étant quasi muet, les récentes manqueraient sinon à t0)
 
@@ -1314,15 +1315,29 @@ class Collector:
             db.set_meta(self.conn, f"logs_cov_{mint}", "1")
 
     def _ingest_sigs(self, mint, creator, sigs, ts, budget, prefer="helius") -> int:
-        """Télécharge et insère les trades des signatures `sigs` (max `budget` getTransaction)."""
+        """Télécharge et insère les trades des signatures `sigs` (max `budget` getTransaction).
+        Gros budgets (backfill décision logs) : pacing + 1 retry sur 429 (Helius free ~10 rps,
+        une rafale de 500 -> 429 constatés en live 08/12)."""
         inserted = 0
-        for sig in sigs[:budget]:
+        big = budget > 50
+        for i, sig in enumerate(sigs[:budget]):
+            if big and i and i % 25 == 0:
+                time.sleep(0.5)  # ménage le rate limit entre les rafales
             try:
                 tx = self.rpc.get_transaction(sig, prefer=prefer)
             except Exception as exc:
-                self.journal.append({"type": "trade_tx_error", "mint": mint, "sig": sig,
-                                     "error": str(exc), "ts": ts})
-                continue
+                if "429" in str(exc):  # rate limit : on attend et on réessaie UNE fois
+                    time.sleep(1.0)
+                    try:
+                        tx = self.rpc.get_transaction(sig, prefer=prefer)
+                    except Exception as exc2:
+                        self.journal.append({"type": "trade_tx_error", "mint": mint, "sig": sig,
+                                             "error": str(exc2), "ts": ts})
+                        continue
+                else:
+                    self.journal.append({"type": "trade_tx_error", "mint": mint, "sig": sig,
+                                         "error": str(exc), "ts": ts})
+                    continue
             if not tx:
                 continue
             try:
