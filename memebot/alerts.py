@@ -18,6 +18,7 @@ DEV_SOLD_MAX_PCT = 50.0  # affichage Profil A : le dev a vendu > 50 % de son ach
 TOP10_RULE_PCT = 25.0
 FEES_RULE_MIN_SOL = 2.0    # fees payées à 12k$ < 2 SOL -> suspect (meme seuil que rug.py)
 DUST_RULE_MAX_PCT = 50.0   # >= 50 % de wallets poussière -> suspect (meme seuil que rug.py)
+FRESH_RULE_MAX_PCT = 15.0  # >= 15 % de fresh wallets -> suspect (seuil perso, mode hybrid)
 
 
 def fmt_usd(v):
@@ -132,6 +133,11 @@ def format_alert(mint: str, info: dict, *, status: str):
     dust_detail = fmt_pct(dust)
     if dust is not None and dust >= DUST_RULE_MAX_PCT:
         dust_detail += f" (rug si ≥ {DUST_RULE_MAX_PCT:.0f} %)"
+    fresh = info.get("fresh_holdings_pct")
+    fresh_mark = "—" if fresh is None else ("❌" if fresh >= FRESH_RULE_MAX_PCT else "✅")
+    fresh_detail = fmt_pct(fresh)
+    if fresh is not None and fresh >= FRESH_RULE_MAX_PCT:
+        fresh_detail += f" (rug si ≥ {FRESH_RULE_MAX_PCT:.0f} %)"
     decision_time = ""
     if t0 is not None and created is not None:
         decision_time = time.strftime("%H:%M:%S", time.gmtime(created + t0))
@@ -184,6 +190,7 @@ def format_alert(mint: str, info: dict, *, status: str):
         f"├ Top 10 {top10_mark} {top10_detail}",
         f"├ Fees {fees_mark} {fees_detail}",
         f"├ Dust wallets {dust_mark} {dust_detail}",
+        f"├ Fresh wallets {fresh_mark} {fresh_detail}",
         f"├ RugCheck {rc_mark} {rc_detail}",
         f"└ Mint {mint_mark} · Freeze {freeze_mark} · LP · Pool · Délégations : n/a avant migration",
         "",

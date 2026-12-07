@@ -912,7 +912,7 @@ class Collector:
                 self.journal.append({"type": "alert_error", "mint": mint, "error": str(exc), "ts": ts})
             return
         snaps = self.conn.execute(
-            "SELECT mcap_usd, holders, top10_weight, creator_share, ts, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, top10_weight_chain, creator_share_chain, velocity_usd_min, holders_chain, dev_sold_pct, rugcheck_score, rugcheck_risks "
+            "SELECT mcap_usd, holders, top10_weight, creator_share, ts, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, top10_weight_chain, creator_share_chain, velocity_usd_min, holders_chain, dev_sold_pct, rugcheck_score, rugcheck_risks, fresh_holdings_pct "
             "FROM snapshots WHERE mint=? ORDER BY ts DESC LIMIT 2",
             (mint,),
         ).fetchall()
@@ -928,7 +928,7 @@ class Collector:
             dt_min = (snaps[0][4] - snaps[1][4]) / 60.0
             if dt_min > 0:
                 velocity_usd_min = (snaps[0][0] - snaps[1][0]) / dt_min
-        last = snaps[0] if snaps else (None,) * 16
+        last = snaps[0] if snaps else (None,) * 17
         threshold = self.s.mcap_thresholds_usd[0]
         info = {
             "name": row[0] if row else None,
@@ -959,6 +959,7 @@ class Collector:
             "dev_sold_max_pct": getattr(self.s, "dev_sold_max_pct", 50.0),
             "fees_paid_sol": last[5],
             "dust_wallet_pct": (last[6] * 100) if last[6] is not None else None,
+            "fresh_holdings_pct": (last[16] * 100) if last[16] is not None else None,
             "mint_auth_revoked": (last[7] == "") if last[7] is not None else None,
             "freeze_auth_revoked": (last[8] == "") if last[8] is not None else None,
         }

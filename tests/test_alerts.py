@@ -198,3 +198,15 @@ class TestProfileChecks(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestFreshWalletsLine(unittest.TestCase):
+    def test_fresh_three_states(self):
+        # ✅ < 15 %, ❌ >= 15 %, — inconnu (jamais ✅ sur None)
+        text, _ = format_alert("M", {"name": "X", "fresh_holdings_pct": 8.0}, status="confirmé")
+        self.assertIn("Fresh wallets ✅ 8,00 %", text)
+        text, _ = format_alert("M", {"name": "X", "fresh_holdings_pct": 22.5}, status="confirmé")
+        self.assertIn("Fresh wallets ❌ 22,50 % (rug si ≥ 15 %)", text)
+        text, _ = format_alert("M", {"name": "X"}, status="confirmé")
+        self.assertIn("Fresh wallets — —", text)
+        self.assertNotIn("Fresh wallets ✅", text)
