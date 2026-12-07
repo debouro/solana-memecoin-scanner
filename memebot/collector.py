@@ -530,8 +530,9 @@ class Collector:
     def _enrich_at_decision(self, mint: str, ts: float, bc) -> tuple:
         """Enrichissement AU franchissement du seuil de décision (1 seul coin, ~2-4 appels RPC) :
         - fees_paid_sol : solde du compte bonding curve - rent - real_sol_reserves (vraies fees)
-        - dust_wallet_pct : % des ~200 plus gros holders (depuis les trades) dont le wallet
-          a un solde SOL dans [0.005, 0.1] (wallets 'dust' = bots de rug)
+        - dust_wallet_pct : % des ~200 plus gros holders dont le wallet a un solde SOL dans
+          [0.005, 0.1] (wallets 'dust' = bots de rug). Owners ON-CHAIN (DAS) prioritaires
+          (Phase 2.2), repli sur les acheteurs de la table trades.
         - mint_auth / freeze_auth : autorités du SPL Mint ("" = révoquée, pubkey = active,
           None = inconnu) — 1 getAccountInfo sur le mint
         Retourne (fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth)."""
@@ -547,20 +548,6 @@ class Collector:
             mint_auth, freeze_auth = (ma or ""), (fa or "")  # None (révoquée) -> ""
         except Exception as exc:
             self.journal.append({"type": "enrich_error", "mint": mint, "field": "mint_auth", "error": str(exc), "ts": ts})
-        dust = None
-        try:
-            rows = self.conn.execute(
-                "SELECT trader, SUM(token_amount) s FROM trades WHERE mint=? AND ts<=? AND side='buy' "
-                "GROUP BY trader ORDER BY s DESC LIMIT 200",
-                (mint, ts),
-            ).fetchall()
-            wallets = [r[0] for r in rows if r[0]]
-            if wallets:
-                balances = self.rpc.get_wallet_balances(wallets)
-                vals = [balances.get(w, 0) for w in wallets]
-                dust = sum(1 for v in vals if 5_000_000 <= v <= 100_000_000) / len(vals)
-        except Exception as exc:
-            self.journal.append({"type": "enrich_error", "mint": mint, "field": "dust", "error": str(exc), "ts": ts})
         chain = None
         crow = self.conn.execute("SELECT creator FROM coins WHERE mint=?", (mint,)).fetchone()
         creator_ch = crow[0] if crow else None
@@ -582,6 +569,24 @@ class Collector:
         except Exception as exc:
             self.journal.append({"type": "enrich_error", "mint": mint, "field": "chain", "error": str(exc), "ts": ts})
             chain = None
+        # Phase 2.2 : dust depuis les OWNERS on-chain (DAS) quand dispo, plus fiable que les
+        # acheteurs trades (qui dépendent de la complétude du backfill)
+        dust = None
+        try:
+            wallets = (chain or {}).get("owners_top")
+            if not wallets:
+                rows = self.conn.execute(
+                    "SELECT trader, SUM(token_amount) s FROM trades WHERE mint=? AND ts<=? AND side='buy' "
+                    "GROUP BY trader ORDER BY s DESC LIMIT 200",
+                    (mint, ts),
+                ).fetchall()
+                wallets = [r[0] for r in rows if r[0]]
+            if wallets:
+                balances = self.rpc.get_wallet_balances(wallets)
+                vals = [balances.get(w, 0) for w in wallets]
+                dust = sum(1 for v in vals if 5_000_000 <= v <= 100_000_000) / len(vals)
+        except Exception as exc:
+            self.journal.append({"type": "enrich_error", "mint": mint, "field": "dust", "error": str(exc), "ts": ts})
         return fees, dust, mint_auth, freeze_auth, chain
 
     def _trade_signals_at_decision(self, mint, creator, ts, created_at) -> dict:

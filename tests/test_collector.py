@@ -1480,3 +1480,22 @@ class TestDasHoldersChain(unittest.TestCase):
         ).fetchone()
         self.assertIsNone(row[0])                          # pas de DAS -> NULL, pas 0
         self.assertAlmostEqual(row[1], 1.0, places=9)      # repli getTokenLargestAccounts OK
+
+    def test_dust_depuis_owners_das(self):
+        # Phase 2.2 : dust_wallet_pct calculé sur les owners on-chain (DAS), pas les trades
+        col, conn, journal = self._col()
+        curve_pda = col.rpc.bonding_curve_address(self.MINT)
+        curve_ata = bonding.token_account_address(curve_pda, self.MINT, bonding.TOKEN_2022_PROGRAM_ID)
+        col.rpc.token_accounts = {self.MINT: [
+            {"owner": curve_ata, "amount_raw": 800_000_000_000_000},
+            {"owner": self.CREATOR, "amount_raw": 100_000_000_000_000},
+            {"owner": "w1", "amount_raw": 60_000_000_000_000},
+            {"owner": "w2", "amount_raw": 40_000_000_000_000},
+        ]}
+        # seul w1 est "dust" (0.05 SOL dans [0.005, 0.1]) ; la curve est exclue de la liste
+        col.rpc.wallet_balances = {self.CREATOR: 500_000_000, "w1": 50_000_000, "w2": 500_000_000}
+        self._decide(col)
+        row = conn.execute(
+            "SELECT dust_wallet_pct FROM snapshots WHERE mint=? AND trigger='mcap_12000'", (self.MINT,)
+        ).fetchone()
+        self.assertAlmostEqual(row[0], 1 / 3, places=9)
