@@ -15,7 +15,11 @@ Aucun effet sur la collecte (lecture seule, 1 connexion WS).
 import argparse
 import asyncio
 import json
+import sys
 import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))  # racine du repo (run direct)
 
 from memebot.config import Settings
 
