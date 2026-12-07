@@ -200,3 +200,31 @@ class TestCollectorIntegration(unittest.TestCase):
         col._poll_trades(now)
         self.assertEqual(col.rpc.sig_mints, [])       # PAS de getSignaturesForAddress
         self.assertEqual(col.rpc.tx_calls, ["logsig1"])  # mais getTransaction sur la sig des logs
+
+
+class TestDecisionBackfillUsesCoinSigs(unittest.TestCase):
+    def test_backfill_mint_now_uses_coin_sigs_when_logs_covered(self):
+        # coin couvert par les logs : 0 appel recent_signatures_meta, getTransaction sur coin_sigs
+        col, conn, journal, received = TestCollectorIntegration()._collector_with_logs()
+        now = 2_000_000.0
+        db.insert_coin(conn, "COV2", "C", "C", "cr", now - 60, curve_type="standard")
+        db.set_meta(conn, "logs_cov_COV2", "1")
+        for i in range(10):
+            db.insert_coin_sig(conn, signature=f"cs{i}", mint="COV2", slot=100 + i, ts=now - 50 + i)
+        col.rpc.txs = {}  # getTransaction -> None (rien inséré, appel tracé)
+        col._backfill_mint_now("COV2", "cr", now)
+        self.assertEqual(col.rpc.sig_calls, 0)          # PAS de getSignaturesForAddress
+        self.assertEqual(col.rpc.tx_calls, [f"cs{i}" for i in range(10)])  # toutes les sigs lues
+        sigs_total = conn.execute("SELECT value FROM signals WHERE mint='COV2' AND name='sigs_total'").fetchone()
+        self.assertEqual(sigs_total[0], 10.0)           # total = historique complet
+        self.assertEqual(db.get_meta(conn, "trade_coverage_incomplete_COV2"), "0")  # logs = complet
+
+    def test_backfill_mint_now_rpc_fallback_when_not_covered(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = FakeRpcPoll(curves={})
+        col.logs_ws = None  # pas de logs -> chemin RPC classique
+        now = 2_000_000.0
+        db.insert_coin(conn, "NOCOV", "C", "C", "cr", now - 60, curve_type="standard")
+        col.rpc.sig_pages = {"NOCOV": {"__recent__": [f"r{i}" for i in range(30)]}}
+        col._backfill_mint_now("NOCOV", "cr", now)
+        self.assertEqual(col.rpc.sig_calls, 1)          # getSignaturesForAddress appelé (fallback)

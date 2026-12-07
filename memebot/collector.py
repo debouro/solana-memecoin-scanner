@@ -1192,6 +1192,8 @@ class Collector:
     # routé sur alchemy (Helius free 1M/mo réservé au polling).
     DECISION_SIG_LIMIT = 1000  # 1 appel getSignaturesForAddress(limit=1000) à la décision (10 crédits Helius)
     DECISION_TX_BUDGET = 25    # getTransaction sur les 25 plus ANCIENNES + les 25 plus RÉCENTES
+    DECISION_TX_ALL = 500      # collecte 3 (logs per-coin) : à la décision, on traduit JUSQU'À
+                               # 500 signatures non vues -> historique COMPLET à t0 (1 crédit/tx)
                                # (achat créateur/snipers/bundles + la poussée 6k->12k$ ; le flux WS
                                # trades étant quasi muet, les récentes manqueraient sinon à t0)
 
@@ -1217,8 +1219,22 @@ class Collector:
         le flux WS ou seront rattrapées par le backfill périodique.
         sigs_total et launch_burst (nb de signatures dans les 3 premiers slots) sont gratuits
         et stockés dans `signals`. Si les 1000 signatures sont atteintes -> couverture
-        incomplète (meta trade_coverage_incomplete_<mint>) -> bundles_count affiché « — »."""
-        sigs_meta = self.rpc.recent_signatures_meta(mint, limit=self.DECISION_SIG_LIMIT, prefer="helius")
+        incomplète (meta trade_coverage_incomplete_<mint>) -> bundles_count affiché « — ».
+
+        Collecte 3 : si le coin est couvert par les logs WS (meta logs_cov + WS connectée),
+        l'historique COMPLET est déjà en base (coin_sigs) -> 0 appel getSignaturesForAddress
+        et on traduit TOUTES les signatures non encore vues à t0 (historique complet à t0)."""
+        logs_cov = (db.get_meta(self.conn, f"logs_cov_{mint}") == "1"
+                    and self.logs_ws is not None and self.logs_ws.connected)
+        if logs_cov:
+            sigs_meta = [
+                {"signature": s, "slot": sl, "err": None}
+                for s, sl in self.conn.execute(
+                    "SELECT signature, slot FROM coin_sigs WHERE mint=? ORDER BY slot ASC", (mint,)
+                ).fetchall()
+            ]
+        else:
+            sigs_meta = self.rpc.recent_signatures_meta(mint, limit=self.DECISION_SIG_LIMIT, prefer="helius")
         sigs = [s["signature"] for s in sigs_meta if not s.get("err")]  # tx en erreur ignorées
         db.insert_signal(self.conn, mint, ts, "sigs_total", float(len(sigs_meta)))
         slots = [s.get("slot") or 0 for s in sigs_meta]
@@ -1230,7 +1246,7 @@ class Collector:
         if sigs_meta:
             db.insert_signal(self.conn, mint, ts, "launch_block_share",
                              float(launch_burst) / float(len(sigs_meta)))
-        complete = len(sigs_meta) < self.DECISION_SIG_LIMIT
+        complete = logs_cov or len(sigs_meta) < self.DECISION_SIG_LIMIT  # logs = historique toujours complet
         db.set_meta(self.conn, f"trade_coverage_incomplete_{mint}", "0" if complete else "1")
         new_sigs = [
             s for s in sigs
@@ -1238,11 +1254,16 @@ class Collector:
                 "SELECT 1 FROM trades WHERE signature=? AND mint=?", (s, mint)
             ).fetchone()
         ]
-        # les plus anciennes sont en FIN de liste (recent_signatures = récentes d'abord) :
-        # on prend les 25 plus anciennes (lancement) + les 25 plus récentes (poussée vers 12k$)
-        targets = list(dict.fromkeys(new_sigs[-self.DECISION_TX_BUDGET:] + new_sigs[: self.DECISION_TX_BUDGET]))
+        if logs_cov:
+            # coin_sigs triées slot ASC (plus anciennes d'abord) : on traduit TOUTES les
+            # signatures non vues (historique COMPLET à t0), plafond DECISION_TX_ALL
+            targets = new_sigs[: self.DECISION_TX_ALL]
+        else:
+            # les plus anciennes sont en FIN de liste (recent_signatures = récentes d'abord) :
+            # on prend les 25 plus anciennes (lancement) + les 25 plus récentes (poussée vers 12k$)
+            targets = list(dict.fromkeys(new_sigs[-self.DECISION_TX_BUDGET:] + new_sigs[: self.DECISION_TX_BUDGET]))
         inserted = self._ingest_sigs(mint, creator, targets, ts, len(targets), prefer="helius")
-        if sigs:
+        if sigs and not logs_cov:
             db.set_meta(self.conn, f"tsig_{mint}", sigs[-1])  # le backfill périodique continue d'ici
             if complete:
                 db.set_meta(self.conn, f"tsigdone_{mint}", "1")  # début d'historique atteint
