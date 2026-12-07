@@ -585,8 +585,8 @@ class TestWsTradeLoopFiltrageEtBatch(unittest.TestCase):
         for s in sigs:
             col.rpc.txs[s]["blockTime"] = now - 10
         n = col._backfill_mint_now(mint, "cr", now)
-        self.assertEqual(n, 25)  # seulement les 25 plus anciennes
-        self.assertEqual(sorted(col.rpc.tx_calls), sorted(sigs[:25]))
+        self.assertEqual(n, 50)  # 25 plus anciennes + 25 plus récentes
+        self.assertEqual(sorted(col.rpc.tx_calls), sorted(sigs[:25] + sigs[-25:]))
         self.assertEqual(col.rpc.sig_prefers, ["helius"])  # routé Helius (1 crédit vs ~40 CU Alchemy)
         self.assertEqual(db.get_meta(conn, f"tsig_{mint}"), "s0")   # curseur sur la plus ancienne
         self.assertEqual(db.get_meta(conn, f"tsigdone_{mint}"), "1")  # 60 < 1000 -> historique complet

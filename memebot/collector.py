@@ -1076,9 +1076,10 @@ class Collector:
     # trades (free) étant quasi muet, on ne peut pas attendre le cycle de 120 s pour avoir les
     # trades 6k->12k$ au moment de la décision. Budget : 1 getSignaturesForAddress + <= 50 getTransaction,
     # routé sur alchemy (Helius free 1M/mo réservé au polling).
-    DECISION_SIG_LIMIT = 1000  # 1 appel getSignaturesForAddress(limit=1000) à la décision (1 crédit Helius)
-    DECISION_TX_BUDGET = 25    # getTransaction UNIQUEMENT sur les ~25 signatures les plus ANCIENNES
-                               # (achat créateur, snipers, bundles) — Helius à 1 crédit vs ~40 CU Alchemy
+    DECISION_SIG_LIMIT = 1000  # 1 appel getSignaturesForAddress(limit=1000) à la décision (10 crédits Helius)
+    DECISION_TX_BUDGET = 25    # getTransaction sur les 25 plus ANCIENNES + les 25 plus RÉCENTES
+                               # (achat créateur/snipers/bundles + la poussée 6k->12k$ ; le flux WS
+                               # trades étant quasi muet, les récentes manqueraient sinon à t0)
 
     async def _trades_loop(self) -> None:
         """Backfill des trades on-chain en tâche séparée (le flux WS couvre le live).
@@ -1117,9 +1118,10 @@ class Collector:
                 "SELECT 1 FROM trades WHERE signature=? AND mint=?", (s, mint)
             ).fetchone()
         ]
-        # les plus anciennes sont en FIN de liste (recent_signatures = récentes d'abord)
-        targets = new_sigs[-self.DECISION_TX_BUDGET:]
-        inserted = self._ingest_sigs(mint, creator, targets, ts, self.DECISION_TX_BUDGET, prefer="helius")
+        # les plus anciennes sont en FIN de liste (recent_signatures = récentes d'abord) :
+        # on prend les 25 plus anciennes (lancement) + les 25 plus récentes (poussée vers 12k$)
+        targets = list(dict.fromkeys(new_sigs[-self.DECISION_TX_BUDGET:] + new_sigs[: self.DECISION_TX_BUDGET]))
+        inserted = self._ingest_sigs(mint, creator, targets, ts, len(targets), prefer="helius")
         if sigs:
             db.set_meta(self.conn, f"tsig_{mint}", sigs[-1])  # le backfill périodique continue d'ici
             if complete:
