@@ -1,6 +1,7 @@
 import asyncio
 import sqlite3
 import struct
+import time
 import unittest
 from types import SimpleNamespace
 
@@ -1305,3 +1306,86 @@ class TestReputationAtDecision(unittest.TestCase):
         self._decide(col, conn, self.MINT, ts=2000.0)
         row = self._rep_cols(conn, self.MINT)
         self.assertEqual(row[1], 0)  # anti-lookahead : le rug récent n'est pas compté
+
+
+class TestPhase1Brief(unittest.TestCase):
+    """Brief Phase 1 (coût RPC nul) : Montée depuis le tampon mcap, time_to_threshold_s,
+    dev_initial_buy, discovered_late, suppression d'alerte sur données incomplètes."""
+    MINT = "Phase1Mint111111111111111111111111111111111"
+
+    def _col(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = FakeRpcPoll(curves={})
+        col.rpc.lamports = 2_039_280 + 8_000_000_000  # 8 SOL de fees -> enrich_ok=1
+        return col, conn, journal
+
+    def test_velocity_from_mcap_hist_et_time_to_threshold(self):
+        col, conn, journal = self._col()
+        db.insert_coin(conn, self.MINT, "P", "P", "cr", 1000.0, curve_type="standard")
+        raw = make_account(3_300_000_000_000, 30_000_000_000, 0, 0, bonding.STANDARD_SUPPLY_RAW)
+        col.dexscreener = FakeDex({self.MINT: 11000.0})
+        col.process_coin(self.MINT, 1900.0, raw, dex_fallback=True)   # tampon mcap, sous 12k
+        col.dexscreener = FakeDex({self.MINT: 13000.0})
+        col.process_coin(self.MINT, 1960.0, raw, dex_fallback=True)   # franchit 12k$ à t=1960
+        row = conn.execute(
+            "SELECT velocity_usd_min, time_to_threshold_s FROM snapshots "
+            "WHERE mint=? AND trigger='mcap_12000'", (self.MINT,)
+        ).fetchone()
+        self.assertIsNotNone(row)
+        self.assertAlmostEqual(row[0], 2000.0, delta=1.0)   # (13000-11000) / 1 min
+        self.assertAlmostEqual(row[1], 960.0)               # ts - created_at
+
+    def test_dev_initial_buy_et_discovered_late(self):
+        col, conn, journal = self._col()
+        col.handle_new_token({"mint": "WS1", "name": "A", "symbol": "A", "traderPublicKey": "cr",
+                               "timestamp": 1000.0, "pool": "pump", "initialBuy": 1.5,
+                               "tokenAmount": 500.0})
+        row = conn.execute(
+            "SELECT source, discovered_late, dev_initial_buy_sol, dev_initial_buy_tokens "
+            "FROM coins WHERE mint='WS1'").fetchone()
+        self.assertEqual(row, ("ws_new_token", 0, 1.5, 500.0))
+        # boosts DexScreener -> découvert tard
+        col.handle_new_token({"mint": "B1", "timestamp": time.time(), "pool": "pump",
+                               "source": "dexscreener_boosts"})
+        self.assertEqual(conn.execute("SELECT discovered_late FROM coins WHERE mint='B1'").fetchone()[0], 1)
+        # backfill HTTP : coin vieux de > 60 s -> late ; récent -> non
+        col.handle_new_token({"mint": "H1", "timestamp": time.time() - 600, "pool": "pump",
+                               "source": "http_backfill"})
+        col.handle_new_token({"mint": "H2", "timestamp": time.time() - 10, "pool": "pump",
+                               "source": "http_backfill"})
+        self.assertEqual(conn.execute("SELECT discovered_late FROM coins WHERE mint='H1'").fetchone()[0], 1)
+        self.assertEqual(conn.execute("SELECT discovered_late FROM coins WHERE mint='H2'").fetchone()[0], 0)
+
+    def test_discovered_late_pas_de_rug_check_ni_alerte(self):
+        col, conn, journal = self._col()
+        now = time.time()
+        col.handle_new_token({"mint": self.MINT, "name": "L", "symbol": "L", "traderPublicKey": "crX",
+                               "timestamp": now - 3600, "pool": "pump", "source": "http_backfill"})
+        # créateur détient tout -> aurait été rug, mais découvert tard -> pas de rug-check
+        db.insert_trade(conn, signature="s1", mint=self.MINT, ts=now - 3599, side="buy",
+                        sol_amount=1.0, token_amount=1000.0, trader="crX", is_creator=1)
+        col.dexscreener = FakeDex({self.MINT: 13000.0})
+        raw = make_account(3_300_000_000_000, 30_000_000_000, 0, 0, bonding.STANDARD_SUPPLY_RAW)
+        col.process_coin(self.MINT, now, raw, dex_fallback=True)
+        status = conn.execute("SELECT status FROM coins WHERE mint=?", (self.MINT,)).fetchone()[0]
+        self.assertEqual(status, "active")
+        self.assertFalse(any(e.get("type") == "rug_flagged" for e in journal.events))
+        self.assertTrue(any(e.get("type") == "alert_suppressed_incomplete"
+                            and e.get("reason") == "discovered_late" for e in journal.events))
+
+    def test_enrich_ok_0_supprime_alerte_banger(self):
+        col, conn, journal = self._col()
+        def boom(mint):
+            raise ValueError("RPC down")
+        col.rpc.get_mint_authorities = boom
+        db.insert_coin(conn, self.MINT, "E", "E", "cr", 1000.0, curve_type="standard")
+        col.dexscreener = FakeDex({self.MINT: 13000.0})
+        raw = make_account(3_300_000_000_000, 30_000_000_000, 0, 0, bonding.STANDARD_SUPPLY_RAW)
+        col.process_coin(self.MINT, 2000.0, raw, dex_fallback=True)
+        row = conn.execute(
+            "SELECT enrich_ok FROM snapshots WHERE mint=? AND trigger='mcap_12000'", (self.MINT,)
+        ).fetchone()
+        self.assertEqual(row[0], 0)
+        self.assertTrue(any(e.get("type") == "alert_suppressed_incomplete"
+                            and e.get("reason") == "enrich_ok=0" for e in journal.events))
+        self.assertFalse(any(e.get("type") == "alert_sent" for e in journal.events))

@@ -148,15 +148,27 @@ class TestRugRateMetric(unittest.TestCase):
         db.set_status(conn, "RUGX", "rug")
         db.insert_coin(conn, "OUTX", "C", "C", "cr", 951.0, curve_type="standard")
         db.set_status(conn, "OUTX", "out")
-        # 1 label gem pour le calcul
-        db.insert_label(conn, mint="OK0", t_decision=1000.0, label="gem",
-                        entry_price_usd=1e-6, exit_price_usd=2e-6, exit_ts=4600.0, pnl_pct=1.0)
+        # 2 franchissements de 12k$ (standard) -> taux = rugs / franchissements, pas rugs/(labels+rugs)
+        for m in ("OK0", "OK1"):
+            db.insert_snapshot(conn, mint=m, ts=1000.0, trigger="mcap_12000", mcap_usd=12000.0,
+                               price_usd=1.0, holders=None, top10_weight=None, creator_share=None)
         stats = progress.progression(conn)
         self.assertEqual(stats["rugs"], 1)
         self.assertEqual(stats["out"], 1)
-        self.assertAlmostEqual(stats["rug_rate_pct"], 50.0)  # 1 rug / (1 label + 1 rug)
+        self.assertEqual(stats["crossed_decision"], 2)
+        self.assertAlmostEqual(stats["rug_rate_pct"], 50.0)  # 1 rug / 2 franchissements 12k$
         txt = progress.format_progression(stats)
-        self.assertIn("taux de rug 50.0 %", txt)
+        self.assertIn("taux de rug flaggé 50.0 %", txt)
+
+    def test_rug_rate_sans_franchissement_ne_fait_pas_100pct(self):
+        # RÉGRESSION : avec 0 franchissement 12k$ et 1 rug, l'ancien calcul rugs/(labels+rugs)
+        # affichait 100 % (artefact). Nouveau : 0.0 si aucun dénominateur.
+        from memebot import progress
+        col, conn, journal = make_collector(FakeDex({}))
+        db.insert_coin(conn, "RUGX", "C", "C", "cr", 950.0, curve_type="standard")
+        db.set_status(conn, "RUGX", "rug")
+        stats = progress.progression(conn)
+        self.assertEqual(stats["rug_rate_pct"], 0.0)
 
 
 class TestRpcRouting(unittest.TestCase):

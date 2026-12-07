@@ -29,13 +29,15 @@ def price_series_for(conn, mint):
 def run_labels(conn, settings) -> int:
     n = 0
     threshold = settings.mcap_thresholds_usd[0]
-    for mint, curve_type, created_at, status in conn.execute(
-        "SELECT mint, curve_type, created_at, status FROM coins"
+    for mint, curve_type, created_at, status, discovered_late in conn.execute(
+        "SELECT mint, curve_type, created_at, status, discovered_late FROM coins"
     ).fetchall():
         if curve_type != "standard":
             continue  # mayhem / hors SOL / inconnu : enregistrés, mais exclus de l'analyse
         if status in ("out", "rug"):
             continue  # filtré par le collecteur (vélocité / rug-check) : jamais d'étiquette
+        if discovered_late:
+            continue  # découvert tard (backfill/boosts) : données de lancement incomplètes -> pas de label
         t_dec = decision_time(conn, mint, threshold)
         series = price_series_for(conn, mint)
         if t_dec is None or not series:

@@ -161,3 +161,21 @@ class TestProfileChecks(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_profile_three_states_unknown_is_dash(self):
+        # affichage 3 états : ✅ ok, ❌ ko, — inconnu (jamais compté comme ok, jamais 0)
+        from memebot import alerts
+        info = {"name": "X", "symbol": "X", "now": 2000.0, "created_at": 1000.0,
+                "zone_mcap_usd": 12000.0, "velocity_usd_min": None, "creator_share_pct": 5.0,
+                "bundles_count": 0, "holders": None, "mcap_usd": 12500.0, "age_s": 1000.0,
+                "entry_x": 1.04, "trigger": "mcap_12000", "t0_offset_s": 30}
+        checks = alerts.profile_checks(info)
+        oks = {c["label"]: c["ok"] for c in checks}
+        self.assertIsNone(oks["Montée"])     # inconnu -> None (pas False)
+        self.assertIsNone(oks["Holders"])
+        self.assertIs(oks["Zone"], True)
+        self.assertIs(oks["Dev"], True)
+        text, _ = alerts.format_alert("mintX", info, status="non confirmé")
+        self.assertIn("Profil A 4/6 (2 inconnus)", text)
+        self.assertIn("├ Montée — —", text)
+        self.assertIn("├ Holders — —", text)

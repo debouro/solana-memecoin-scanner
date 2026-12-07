@@ -31,8 +31,10 @@ def progression(conn, decision_threshold_usd: float = 12000.0) -> dict:
         "rugs": one("SELECT COUNT(*) FROM coins WHERE status='rug'"),
         "verdict": (db.latest_verdict(conn) or {}).get("verdict"),
     }
-    labeled = stats["labels"] + stats["rugs"]  # rugs exclus des labels mais comptés dans l'échantillon de décision
-    stats["rug_rate_pct"] = round(100.0 * stats["rugs"] / labeled, 1) if labeled else 0.0
+    # Taux de rug flaggé = rugs / franchissements du seuil de décision. L'ancien calcul
+    # rugs/(labels+rugs) affichait 100 % tant qu'aucun label n'existait (artefact).
+    denom = stats["crossed_decision"]
+    stats["rug_rate_pct"] = round(100.0 * stats["rugs"] / denom, 1) if denom else 0.0
     return stats
 
 
@@ -47,7 +49,7 @@ def format_progression(stats: dict, decision_threshold_usd: float = 12000.0) -> 
         f"💱 Trades on-chain lus : {stats['trades']}\n"
         f"📸 Instantanés : {stats['snapshots']} · trous notés : {stats['gaps']}\n"
         f"🏷️ Étiquettes : {stats['labels']} (dont gems : {stats['gems']}) · signaux : {stats['signals']}\n"
-        f"🚫 Filtrés par nous : out {stats['out']} · rugs {stats['rugs']} → taux de rug {stats['rug_rate_pct']} % (objectif ≤ 10 %)\n"
+        f"🚫 Filtrés par nous : out {stats['out']} · rugs {stats['rugs']} → taux de rug flaggé {stats['rug_rate_pct']} % (rugs / franchissements 12k$)\n"
         f"🔔 Alertes de seuil actives : {stats['watch_alerts_active']}\n"
         f"🚫 Pools non « pump » ignorés : {stats['pools_ignores']}\n"
         f"⚖️ Dernier verdict : {verdict}"

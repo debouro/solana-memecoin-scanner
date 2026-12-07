@@ -6,6 +6,7 @@ Arrêt propre : créer un fichier STOP. Une seule instance par machine (verrou).
 import asyncio
 import os
 import time
+from collections import deque
 from pathlib import Path
 
 from . import alerter, bonding, db, holders, txparse, watch
@@ -204,6 +205,7 @@ class Collector:
         self._curve_cycle = 0
         self._no_curve: dict = {}
         self._last_mcap: dict = {}  # dernière mcap connue par coin (pour prioriser le polling)
+        self._mcap_hist: dict = {}  # mint -> deque[(ts, mcap_usd)] : tampon pour la vitesse (Montée)
         self._reached_velocity: set = set()  # mints ayant déjà atteint le seuil de vélocité (6k$)
         self._tracked_mints: set = set()  # coins suivis (filtre du flux WS trades)
         self._rss_last = 0.0
@@ -252,15 +254,34 @@ class Collector:
             return
         curve_type = "mayhem" if event.get("is_mayhem_mode") else None  # flag WS : réserve de SOL déplacée par un agent
         uri = event.get("uri") or event.get("metadataUri")
+        created = event.get("timestamp") or time.time()
+        source = event.get("source") or "ws_new_token"
+        # Achat initial du créateur (champ initialBuy de l'event de création ; solAmount en repli).
+        # Unités telles que reçues (Phase 0 du brief : à vérifier) ; NULL si absent -> jamais 0.
+        dev_buy_sol = event.get("initialBuy")
+        if dev_buy_sol is None:
+            dev_buy_sol = event.get("solAmount")
+        dev_buy_tokens = event.get("tokenAmount")
+        # Coin découvert tard (boosts DexScreener, ou backfill HTTP d'un coin déjà vieux de > 60 s
+        # au moment de la découverte) : exclu du rug-check, des alertes et des labels.
+        discovered_late = 0
+        if source == "dexscreener_boosts":
+            discovered_late = 1
+        elif source == "http_backfill" and time.time() - created > 60:
+            discovered_late = 1
         db.insert_coin(
             self.conn,
             mint,
             event.get("name"),
             event.get("symbol"),
             event.get("traderPublicKey"),
-            event.get("timestamp") or time.time(),
+            created,
             curve_type=curve_type,
             social={"uri": uri} if uri else None,
+            source=source,
+            discovered_late=discovered_late,
+            dev_initial_buy_sol=dev_buy_sol,
+            dev_initial_buy_tokens=dev_buy_tokens,
         )
         if curve_type:
             db.set_curve_type(self.conn, mint, curve_type)  # prioritaire sur la preuve courbe
@@ -367,6 +388,9 @@ class Collector:
                 self.journal.append({"type": "curve_mcap_fallback_dex", "mint": mint,
                                      "mcap_usd": mcap_usd, "ts": ts})
         self._last_mcap[mint] = mcap_usd  # pour prioriser le prochain polling (seuils proches)
+        if mcap_usd is not None:
+            # tampon mcap pour la vitesse "Montée" (fenêtre ~60 s), zéro coût RPC
+            self._mcap_hist.setdefault(mint, deque(maxlen=240)).append((ts, mcap_usd))
         self._apply_velocity_filter(mint, ts, mcap_usd)
         triggers = self._tracker(mint).update(ts, mcap_usd)
         creator_row = self.conn.execute("SELECT creator FROM coins WHERE mint=?", (mint,)).fetchone()
@@ -384,9 +408,24 @@ class Collector:
         fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, chain = enrich
         tsignals = None
         rep = None
+        velocity_usd_min = None
+        time_to_thr = None
         if is_decision:
             crow0 = self.conn.execute("SELECT created_at FROM coins WHERE mint=?", (mint,)).fetchone()
-            tsignals = self._trade_signals_at_decision(mint, creator, ts, crow0[0] if crow0 else None)
+            created_at0 = crow0[0] if crow0 else None
+            tsignals = self._trade_signals_at_decision(mint, creator, ts, created_at0)
+            # Montée : (mcap actuelle - mcap d'il y a ~60 s) / minutes — depuis le tampon
+            # mémoire (à la décision il n'y a qu'un snapshot, l'ancienne méthode donnait None)
+            hist = self._mcap_hist.get(mint) or []
+            if len(hist) >= 2 and mcap_usd is not None:
+                target = ts - 60.0
+                past = [h for h in hist if h[0] <= target]
+                ref = past[-1] if past else hist[0]
+                if ts - ref[0] >= 20:  # fenêtre minimale 20 s
+                    dt_min = (ts - ref[0]) / 60.0
+                    velocity_usd_min = (mcap_usd - ref[1]) / dt_min
+            # âge au franchissement du seuil (un coin à 12k$ en quelques secondes = profil insider)
+            time_to_thr = (ts - created_at0) if created_at0 else None
             # Réputation inter-coins STRICTEMENT point-in-time pour le rug-check live :
             # on remplit d'abord rug_eval pour les coins dont le rug est DÉJÀ connu à ts
             # (t_dec + 900 s <= ts), puis on calcule seen_before / creator_rug_history.
@@ -438,6 +477,8 @@ class Collector:
                 creator_prior_launches=(tsignals or {}).get("creator_prior_launches") if is_dec else None,
                 seen_before_count=(rep or {}).get("seen_before_count") if is_dec else None,
                 creator_rug_history=(rep or {}).get("creator_rug_history") if is_dec else None,
+                velocity_usd_min=velocity_usd_min if is_dec else None,
+                time_to_threshold_s=time_to_thr if is_dec else None,
             )
             self.journal.append({"type": "snapshot", "mint": mint, "trigger": trigger.label,
                                  "mcap_usd": mcap_usd, "price_usd": price_usd, "ts": trigger.at_ts})
@@ -591,10 +632,12 @@ class Collector:
         if not any(t.label == decision_label for t in triggers):
             return
         row = self.conn.execute(
-            "SELECT creator, status FROM coins WHERE mint=?", (mint,)
+            "SELECT creator, status, discovered_late FROM coins WHERE mint=?", (mint,)
         ).fetchone()
         if not row or row[1] != "active":
             return
+        if row[2]:
+            return  # coin découvert tard : pas de rug-check (données de lancement manquantes)
         creator = row[0]
         trows = self.conn.execute(
             "SELECT trader, side, token_amount, is_creator FROM trades WHERE mint=? AND ts<=?",
@@ -736,20 +779,50 @@ class Collector:
             except Exception as exc:
                 self.journal.append({"type": "alert_error", "mint": mint, "error": str(exc), "ts": ts})
             return
+        # Coin découvert tard ou enrichissement incomplet à la décision -> PAS d'alerte Banger :
+        # une courte notice « données incomplètes » à la place.
+        crow = self.conn.execute(
+            "SELECT discovered_late FROM coins WHERE mint=?", (mint,)
+        ).fetchone()
+        if crow and crow[0]:
+            self.journal.append({"type": "alert_suppressed_incomplete", "mint": mint,
+                                 "reason": "discovered_late", "ts": ts})
+            return
+        dec_enrich = self.conn.execute(
+            "SELECT enrich_ok FROM snapshots WHERE mint=? AND trigger=? ORDER BY ts LIMIT 1",
+            (mint, f"mcap_{int(self.s.mcap_thresholds_usd[0])}"),
+        ).fetchone()
+        if dec_enrich and dec_enrich[0] == 0:
+            self.journal.append({"type": "alert_suppressed_incomplete", "mint": mint,
+                                 "reason": "enrich_ok=0", "ts": ts})
+            try:
+                from .notify import send_telegram_message
+                token = self.s.telegram_bot_token
+                if token:
+                    text = ("\u26a0\ufe0f <b>Données incomplètes à 12k$</b> — alerte Banger supprimée\n"
+                            f"<code>{mint}</code>\nEnrichissement RPC incomplet (fees/auth).\n"
+                            "PAPER - non validé — aucun ordre passé.")
+                    send = self._alert_sender()
+                    send(mint, text, [])
+            except Exception as exc:
+                self.journal.append({"type": "alert_error", "mint": mint, "error": str(exc), "ts": ts})
+            return
         snaps = self.conn.execute(
-            "SELECT mcap_usd, holders, top10_weight, creator_share, ts, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, top10_weight_chain, creator_share_chain "
+            "SELECT mcap_usd, holders, top10_weight, creator_share, ts, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, top10_weight_chain, creator_share_chain, velocity_usd_min "
             "FROM snapshots WHERE mint=? ORDER BY ts DESC LIMIT 2",
             (mint,),
         ).fetchall()
         bundles = self.conn.execute(
             "SELECT COUNT(*) FROM trades WHERE mint=? AND is_bundle=1", (mint,)
         ).fetchone()[0]
-        velocity_usd_min = None
-        if len(snaps) == 2 and snaps[0][0] is not None and snaps[1][0] is not None:
+        # Montée : valeur stockée dans le snapshot de décision (tampon mcap), repli sur
+        # l'ancienne méthode (2 derniers snapshots) si absente
+        velocity_usd_min = snaps[0][11] if snaps else None
+        if velocity_usd_min is None and len(snaps) == 2 and snaps[0][0] is not None and snaps[1][0] is not None:
             dt_min = (snaps[0][4] - snaps[1][4]) / 60.0
             if dt_min > 0:
                 velocity_usd_min = (snaps[0][0] - snaps[1][0]) / dt_min
-        last = snaps[0] if snaps else (None,) * 11
+        last = snaps[0] if snaps else (None,) * 12
         threshold = self.s.mcap_thresholds_usd[0]
         info = {
             "name": row[0] if row else None,

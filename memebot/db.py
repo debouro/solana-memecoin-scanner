@@ -18,7 +18,11 @@ CREATE TABLE IF NOT EXISTS coins (
     curve_type TEXT,
     social_json TEXT,
     status TEXT NOT NULL DEFAULT 'active',
-    migrated_at REAL
+    migrated_at REAL,
+    source TEXT,
+    discovered_late INTEGER NOT NULL DEFAULT 0,
+    dev_initial_buy_sol REAL,
+    dev_initial_buy_tokens REAL
 );
 CREATE TABLE IF NOT EXISTS trades (
     signature TEXT NOT NULL,
@@ -56,7 +60,9 @@ CREATE TABLE IF NOT EXISTS snapshots (
     sniper_buys INT,
     creator_prior_launches INT,
     seen_before_count INT,
-    creator_rug_history INT
+    creator_rug_history INT,
+    velocity_usd_min REAL,
+    time_to_threshold_s REAL
 );
 CREATE TABLE IF NOT EXISTS gaps (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -167,9 +173,17 @@ def _migrate(conn: sqlite3.Connection) -> None:
                           ("buy_count", "INTEGER"), ("sniper_buys", "INTEGER"),
                           ("creator_prior_launches", "INTEGER"),
                           ("seen_before_count", "INTEGER"),
-                          ("creator_rug_history", "INTEGER")):
+                          ("creator_rug_history", "INTEGER"),
+                          ("velocity_usd_min", "REAL"),
+                          ("time_to_threshold_s", "REAL")):
             if col not in snap_cols:
                 conn.execute(f"ALTER TABLE snapshots ADD COLUMN {col} {decl}")
+    if "coins" in tables:
+        coin_cols = {r[1] for r in conn.execute("PRAGMA table_info(coins)").fetchall()}
+        for col, decl in (("source", "TEXT"), ("discovered_late", "INTEGER NOT NULL DEFAULT 0"),
+                          ("dev_initial_buy_sol", "REAL"), ("dev_initial_buy_tokens", "REAL")):
+            if col not in coin_cols:
+                conn.execute(f"ALTER TABLE coins ADD COLUMN {col} {decl}")
     if "rug_eval" in tables:
         re_cols = {r[1] for r in conn.execute("PRAGMA table_info(rug_eval)").fetchall()}
         if "tier" not in re_cols:
@@ -196,10 +210,13 @@ def get_meta(conn: sqlite3.Connection, key: str):
     return None if row is None else row[0]
 
 
-def insert_coin(conn, mint, name, symbol, creator, created_at, curve_type=None, social=None) -> None:
+def insert_coin(conn, mint, name, symbol, creator, created_at, curve_type=None, social=None,
+                source="ws_new_token", discovered_late=0, dev_initial_buy_sol=None,
+                dev_initial_buy_tokens=None) -> None:
     conn.execute(
-        "INSERT OR IGNORE INTO coins(mint, name, symbol, creator, created_at, curve_type, social_json) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT OR IGNORE INTO coins(mint, name, symbol, creator, created_at, curve_type, social_json, "
+        "source, discovered_late, dev_initial_buy_sol, dev_initial_buy_tokens) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             mint,
             name,
@@ -208,6 +225,10 @@ def insert_coin(conn, mint, name, symbol, creator, created_at, curve_type=None, 
             created_at,
             curve_type,
             json.dumps(social, ensure_ascii=False) if social is not None else None,
+            source,
+            int(bool(discovered_late)),
+            dev_initial_buy_sol,
+            dev_initial_buy_tokens,
         ),
     )
     conn.commit()
@@ -244,12 +265,13 @@ def update_trade_flags(conn, *, signature, is_creator=None, is_bundle=None) -> N
         )
 
 
-def insert_snapshot(conn, *, mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress=None, fees_paid_sol=None, dust_wallet_pct=None, mint_auth=None, freeze_auth=None, enrich_ok=None, top10_weight_chain=None, creator_share_chain=None, fresh_holdings_pct=None, unique_buyers=None, buy_count=None, sniper_buys=None, creator_prior_launches=None, seen_before_count=None, creator_rug_history=None) -> None:
+def insert_snapshot(conn, *, mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress=None, fees_paid_sol=None, dust_wallet_pct=None, mint_auth=None, freeze_auth=None, enrich_ok=None, top10_weight_chain=None, creator_share_chain=None, fresh_holdings_pct=None, unique_buyers=None, buy_count=None, sniper_buys=None, creator_prior_launches=None, seen_before_count=None, creator_rug_history=None,
+                velocity_usd_min=None, time_to_threshold_s=None) -> None:
     # Convention auth : pubkey (base58) si l'autorité est active, "" si révoquée, None si inconnu.
     conn.execute(
-        "INSERT INTO snapshots(mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, enrich_ok, top10_weight_chain, creator_share_chain, fresh_holdings_pct, unique_buyers, buy_count, sniper_buys, creator_prior_launches, seen_before_count, creator_rug_history) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, enrich_ok, top10_weight_chain, creator_share_chain, fresh_holdings_pct, unique_buyers, buy_count, sniper_buys, creator_prior_launches, seen_before_count, creator_rug_history),
+        "INSERT INTO snapshots(mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, enrich_ok, top10_weight_chain, creator_share_chain, fresh_holdings_pct, unique_buyers, buy_count, sniper_buys, creator_prior_launches, seen_before_count, creator_rug_history, velocity_usd_min, time_to_threshold_s) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (mint, ts, trigger, mcap_usd, price_usd, holders, top10_weight, creator_share, curve_progress, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, enrich_ok, top10_weight_chain, creator_share_chain, fresh_holdings_pct, unique_buyers, buy_count, sniper_buys, creator_prior_launches, seen_before_count, creator_rug_history, velocity_usd_min, time_to_threshold_s),
     )
     conn.commit()
 

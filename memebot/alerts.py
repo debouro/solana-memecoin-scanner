@@ -67,21 +67,29 @@ def alert_badge(status: str) -> str:
 
 
 def profile_checks(info: dict):
-    """Les 6 contrôles du profil A. Retourne [{label, ok, detail}]."""
+    """Les 6 contrôles du profil A. ok = True/False, ou None si la donnée est INCONNUE.
+    Affichage 3 états : ✅ ok, ❌ ko, — inconnu (jamais compté comme ok)."""
+    def tri(cond):
+        return None if cond is None else bool(cond)
     zone = info.get("zone_mcap_usd")
+    vel = info.get("velocity_usd_min")
+    dev = info.get("creator_share_pct")
+    bundles = info.get("bundles_count")
+    holders_n = info.get("holders")
+    mcap = info.get("mcap_usd")
     checks = [
-        {"label": "Zone", "ok": zone is not None and PROFILE_A_ZONE_MIN_USD <= zone <= PROFILE_A_ZONE_MAX_USD,
+        {"label": "Zone", "ok": tri(zone is not None and PROFILE_A_ZONE_MIN_USD <= zone <= PROFILE_A_ZONE_MAX_USD) if zone is not None else None,
          "detail": fmt_usd(zone)},
-        {"label": "Montée", "ok": info.get("velocity_usd_min") is not None and info["velocity_usd_min"] > 0,
-         "detail": (fmt_usd(info["velocity_usd_min"]) + "/min") if info.get("velocity_usd_min") is not None else "—"},
-        {"label": "Dev", "ok": info.get("creator_share_pct") is not None and info["creator_share_pct"] < PROFILE_A_MAX_DEV_PCT,
-         "detail": fmt_pct(info.get("creator_share_pct"))},
-        {"label": "Bundles", "ok": info.get("bundles_count") is not None and info["bundles_count"] == 0,
-         "detail": str(info["bundles_count"]) if info.get("bundles_count") is not None else "—"},
-        {"label": "Holders", "ok": info.get("holders") is not None and info["holders"] >= PROFILE_A_MIN_HOLDERS,
-         "detail": str(info["holders"]) if info.get("holders") is not None else "—"},
-        {"label": "Zone décision", "ok": info.get("mcap_usd") is not None and info["mcap_usd"] >= PROFILE_A_ZONE_MIN_USD,
-         "detail": fmt_usd(info.get("mcap_usd"))},
+        {"label": "Montée", "ok": tri(vel > 0) if vel is not None else None,
+         "detail": (fmt_usd(vel) + "/min") if vel is not None else "—"},
+        {"label": "Dev", "ok": tri(dev < PROFILE_A_MAX_DEV_PCT) if dev is not None else None,
+         "detail": fmt_pct(dev)},
+        {"label": "Bundles", "ok": tri(bundles == 0) if bundles is not None else None,
+         "detail": str(bundles) if bundles is not None else "—"},
+        {"label": "Holders", "ok": tri(holders_n >= PROFILE_A_MIN_HOLDERS) if holders_n is not None else None,
+         "detail": str(holders_n) if holders_n is not None else "—"},
+        {"label": "Zone décision", "ok": tri(mcap >= PROFILE_A_ZONE_MIN_USD) if mcap is not None else None,
+         "detail": fmt_usd(mcap)},
     ]
     return checks
 
@@ -98,7 +106,8 @@ def format_alert(mint: str, info: dict, *, status: str):
     t0 = info.get("t0_offset_s")
     badge = alert_badge(status)
     checks = profile_checks(info)
-    score = sum(1 for c in checks if c["ok"])
+    score = sum(1 for c in checks if c["ok"] is True)
+    n_unknown = sum(1 for c in checks if c["ok"] is None)
     top10 = info.get("top10_pct")
     top10_mark = "🚫" if (top10 is not None and top10 >= TOP10_RULE_PCT) else "✅"
     top10_detail = (f"{fmt_pct(top10)} (seuil < {TOP10_RULE_PCT:.0f} %, hors règle)"
@@ -139,9 +148,13 @@ def format_alert(mint: str, info: dict, *, status: str):
         f"Volume = {fmt_usd(info.get('volume_usd'))} (depuis création)",
         f"Holders = {info['holders'] if info.get('holders') is not None else '—'}",
         "",
-        f"{'✅' if score == len(checks) else '⚠️'} Profil A {score}/{len(checks)} {'✅' if score == len(checks) else ''}".rstrip(),
+        (f"{'✅' if score == len(checks) else '⚠️'} Profil A {score}/{len(checks)}"
+         + (f" ({n_unknown} inconnu{'s' if n_unknown > 1 else ''})" if n_unknown else "")
+         + (' ✅' if score == len(checks) else '')).rstrip(),
         *[
-            (f"{'└' if i == len(checks) - 1 else '├'} {c['label']} {'✅' if c['ok'] else '❌'} {c['detail']}")
+            (f"{'└' if i == len(checks) - 1 else '├'} {c['label']} "
+             + ('✅' if c['ok'] is True else ('❌' if c['ok'] is False else '—'))
+             + f" {c['detail']}")
             for i, c in enumerate(checks)
         ],
         "",
