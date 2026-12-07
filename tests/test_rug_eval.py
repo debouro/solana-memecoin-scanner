@@ -144,3 +144,32 @@ class TestEnsureKnownBefore(unittest.TestCase):
         self.assertEqual(row[1], 1000.0)
         # idempotent
         self.assertEqual(rug_eval.ensure_known_before(self.conn, 5000.0), 0)
+
+
+class TestEvalNewFeatures(unittest.TestCase):
+    """Les nouvelles features (snapshot décision + signaux Phase 2.4) doivent apparaître
+    dans le rapport eval-rugs avec leurs règles."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.conn = db.connect(Path(self.tmp.name) / "t.db")
+
+    def tearDown(self):
+        self.conn.close()
+        self.tmp.cleanup()
+
+    def test_nouvelles_regles_presentes(self):
+        db.insert_coin(self.conn, MINT, "N", "S", CREATOR, 900.0, curve_type="standard")
+        db.insert_snapshot(self.conn, mint=MINT, ts=1000.0, trigger="mcap_12000",
+                           mcap_usd=12000.0, price_usd=1.0, holders=None,
+                           top10_weight=None, creator_share=None,
+                           time_to_threshold_s=30.0, velocity_usd_min=-5.0, holders_chain=8)
+        db.insert_signal(self.conn, MINT, 1000.0, "sigs_total", 150.0)
+        db.insert_signal(self.conn, MINT, 1000.0, "launch_burst", 7.0)
+        rug_eval.compute_ground_truth(self.conn)
+        rep = rug_eval.eval_rules(self.conn, with_reputation=False)
+        for name in ("time_to_thr<=60s", "velocity<0/min", "launch_burst>=5",
+                     "sigs_total>=100", "holders_chain<20"):
+            self.assertIn(name, rep["rules"])
+            self.assertGreater(rep["rules"][name]["n_eval"], 0)
+        self.assertEqual(rep["rules"]["time_to_thr<=60s"]["tp"] + rep["rules"]["time_to_thr<=60s"]["fp"], 1)

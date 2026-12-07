@@ -39,6 +39,12 @@ RULES = [
     ("creator_history>=3", "creator_prior_launches", 3, "ge"),
     ("seen_before>=1", "seen_before_count", 1, "ge"),
     ("creator_rug_hist>=1", "creator_rug_history", 1, "ge"),
+    # nouvelles features (brief Phase 1/2) : snapshot de décision + signaux gratuits
+    ("time_to_thr<=60s", "time_to_threshold_s", 60.0, "le"),
+    ("velocity<0/min", "velocity_usd_min", 0.0, "lt"),
+    ("launch_burst>=5", "launch_burst", 5, "ge"),
+    ("sigs_total>=100", "sigs_total", 100, "ge"),
+    ("holders_chain<20", "holders_chain", 20, "lt"),
 ]
 
 
@@ -174,6 +180,8 @@ def _rule_fired(key, thr, mode, feat):
         return v >= thr
     if mode == "lt":
         return v < thr
+    if mode == "le":
+        return v <= thr
     if mode == "gt0":
         return v > 0
     return bool(v)
@@ -212,7 +220,8 @@ def eval_rules(conn, tier="mcap_12000", n_boot=200, seed=42, with_reputation=Tru
         creator, created_at = (crow[0], crow[1]) if crow else (None, None)
         snap = conn.execute(
             "SELECT fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, top10_weight_chain, "
-            "creator_share_chain, creator_prior_launches, top10_weight, creator_share FROM snapshots "
+            "creator_share_chain, creator_prior_launches, top10_weight, creator_share, "
+            "velocity_usd_min, time_to_threshold_s, holders_chain FROM snapshots "
             "WHERE mint=? AND trigger=? ORDER BY ts LIMIT 1",
             (mint, tier),
         ).fetchone()
@@ -231,6 +240,17 @@ def eval_rules(conn, tier="mcap_12000", n_boot=200, seed=42, with_reputation=Tru
             elif feat["creator_share"] is None:
                 feat["creator_share"] = snap[8]
             feat["creator_prior_launches"] = snap[6]
+            feat["velocity_usd_min"] = snap[9]
+            feat["time_to_threshold_s"] = snap[10]
+            feat["holders_chain"] = snap[11]
+        # signaux gratuits stockés à la décision (backfill Phase 2.4)
+        for sname in ("sigs_total", "launch_burst"):
+            srow = conn.execute(
+                "SELECT value FROM signals WHERE mint=? AND name=? ORDER BY as_of DESC LIMIT 1",
+                (mint, sname),
+            ).fetchone()
+            if srow and srow[0] is not None:
+                feat[sname] = srow[0]
         if with_reputation and creator:
             feat["seen_before_count"] = seen_before_count(conn, mint, t0, tier)
             feat["creator_rug_history"] = creator_rug_history(conn, creator, t0, tier)
