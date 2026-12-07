@@ -13,7 +13,7 @@ import time
 
 BASE58_ALPHABET = set("123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")
 CURVE_TYPES = (None, "standard", "mayhem", "unknown")
-STATUSES = ("active", "migrated")
+STATUSES = ("active", "migrated", "out", "rug")
 
 
 def _valid_mint(mint) -> bool:

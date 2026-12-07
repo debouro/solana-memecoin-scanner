@@ -170,9 +170,16 @@ class Settings:
     # creator_rug_hist, seen_before, top10, creator_share, fees, bundle) y sont désactivées.
     rug_same_slot_min: int = _env_int("RUG_SAME_SLOT_MIN", 9999)      # 9999 = off
     rug_time_to_thr_max_s: float = _env_float("RUG_TIME_TO_THR_MAX_S", -1.0)  # -1 = off
+    rug_launch_burst_min: int = _env_int("RUG_LAUNCH_BURST_MIN", 9999)  # 9999 = off
+    # Seuils du mode HYBRID (collecte 3). eval 07/12 (371 coins, 58 rugs, base 15,6 %) :
+    # same_slot>=2 -> lift 2,74 IC 1,17-2,10, rug%rest 0 % (n=21) ; launch_burst>=5 -> rug%rest 8,7 % ;
+    # seen_before>=1 -> lift 1,38 IC 1,09-1,71 ; fresh>=15 % -> lift 0,83 (ANTI-prédictif sur données
+    # partielles -> désactivé par défaut, à réévaluer avec les logs complets de la collecte 3)
     rug_hybrid_same_slot_min: int = _env_int("RUG_HYBRID_SAME_SLOT_MIN", 2)
-    rug_hybrid_time_to_thr_max_s: float = _env_float("RUG_HYBRID_TIME_TO_THR_MAX_S", 60.0)
-    rug_hybrid_fresh_max: float = _env_float("RUG_HYBRID_FRESH_MAX", 0.15)
+    rug_hybrid_launch_burst_min: int = _env_int("RUG_HYBRID_LAUNCH_BURST_MIN", 5)
+    rug_hybrid_seen_before_min: int = _env_int("RUG_HYBRID_SEEN_BEFORE_MIN", 1)
+    rug_hybrid_fresh_max: float = _env_float("RUG_HYBRID_FRESH_MAX", 2.0)  # 2.0 = off (lift 0,83)
+    rug_hybrid_time_to_thr_max_s: float = _env_float("RUG_HYBRID_TIME_TO_THR_MAX_S", -1.0)  # off (IC 0,89-1,42)
     # Mode de décision rug à 12k$ : "own" = nos règles is_rug ; "rugcheck" = verdict RugCheck
     # (score >= RUGCHECK_RUG_SCORE -> rug). PAS de fallback en mode rugcheck : si RugCheck est
     # indisponible (score None) -> pas de flag (journal 'rugcheck_unavailable'). Revenir à nos

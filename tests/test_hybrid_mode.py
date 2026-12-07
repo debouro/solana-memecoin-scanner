@@ -35,17 +35,26 @@ class TestHybridMode(unittest.TestCase):
 
     MINT = "So11111111111111111111111111111111111111112"
 
-    def _decide(self, mode, same_slot=None, fresh=0.0, dust=0.0, time_to_thr=None):
+    def _decide(self, mode, same_slot=None, launch_burst=None, fresh_max=2.0, time_to_thr=None,
+                fresh_supply=0.0):
         col, conn, journal = make_collector(FakeDex({}))
         col.rpc = FakeRpcPoll(curves={})
         col.rpc.lamports = 2_039_280 + 8_000_000_000
         col.s.rug_mode = mode
         col.s.rug_hybrid_same_slot_min = 2
-        col.s.rug_hybrid_time_to_thr_max_s = 60.0
-        col.s.rug_hybrid_fresh_max = 0.15
+        col.s.rug_hybrid_launch_burst_min = 5
+        col.s.rug_hybrid_seen_before_min = 1
+        col.s.rug_hybrid_fresh_max = fresh_max
         db.insert_coin(conn, self.MINT, "C", "C", "cr", 1000.0, curve_type="standard")
         if same_slot is not None:
             db.insert_signal(conn, self.MINT, 2000.0, "same_slot_as_dev", float(same_slot))
+        if launch_burst is not None:
+            # le backfill de décision recalcule launch_burst depuis les signatures du fake RPC
+            # (fenêtre de 3 slots max) -> on stubbe le backfill pour poser le signal voulu
+            def _fake_backfill(mint, creator, ts, _lb=launch_burst):
+                db.insert_signal(conn, mint, ts, "launch_burst", float(_lb))
+                return 0
+            col._backfill_mint_now = _fake_backfill
         # dust simulé via un snapshot ? non : dust vient de _enrich ; on le force via meta enrich —
         # plus simple : on teste dust via le mode own vs hybrid sur fresh/same_slot uniquement.
         col.dexscreener = FakeDex({self.MINT: 13000.0})
@@ -58,12 +67,12 @@ class TestHybridMode(unittest.TestCase):
             if time_to_thr is not None:
                 conn.execute("UPDATE coins SET created_at=? WHERE mint=?", (2000.0 - time_to_thr, self.MINT))
                 conn.commit()
-            # fresh_holdings_pct vient des trades : on insère un fresh buyer qui détiendrait tout
-            if fresh > 0:
+            # fresh_holdings_pct vient des trades : un fresh buyer (< 1 h) détenant fresh_supply
+            if fresh_supply > 0:
                 db.insert_trade(conn, signature="f1", mint=self.MINT, ts=1990.0, side="buy",
-                                sol_amount=1.0, token_amount=900_000_000.0, trader="fresh1")
+                                sol_amount=1.0, token_amount=900_000_000.0 * fresh_supply, trader="fresh1")
                 db.insert_trade(conn, signature="f2", mint=self.MINT, ts=1995.0, side="buy",
-                                sol_amount=1.0, token_amount=100_000_000.0, trader="old1")
+                                sol_amount=1.0, token_amount=900_000_000.0 * (1 - fresh_supply), trader="old1")
             col.process_coin(self.MINT, 2000.0, raw, dex_fallback=True)
         finally:
             rc.fetch_summary = orig
@@ -76,16 +85,26 @@ class TestHybridMode(unittest.TestCase):
         self.assertEqual(status, "rug")
         self.assertIn("same_slot_as_dev", reasons)
 
-    def test_hybrid_flags_fast_launch(self):
-        status, reasons = self._decide("hybrid", time_to_thr=30)
+    def test_hybrid_flags_launch_burst(self):
+        status, reasons = self._decide("hybrid", launch_burst=8)
         self.assertEqual(status, "rug")
-        self.assertIn("time_to_thr", reasons)
+        self.assertIn("launch_burst", reasons)
 
-    def test_hybrid_flags_fresh_15(self):
-        # 90 % de la supply chez un wallet fresh (< 1 h) -> fresh=0.9 >= 0.15 -> rug
-        status, reasons = self._decide("hybrid", fresh=0.9)
+    def test_hybrid_fresh_off_by_default_but_toggleable(self):
+        # fresh>=15 % est anti-prédictif sur données partielles (lift 0,83, eval 07/12)
+        # -> OFF par défaut en hybrid ; activable explicitement via RUG_HYBRID_FRESH_MAX
+        # seuil à 2.0 (off) + fresh buyer à 90 % -> PAS de flag
+        status, _ = self._decide("hybrid", fresh_max=2.0, fresh_supply=0.9)
+        self.assertEqual(status, "active")
+        # seuil explicite à 0.15 + même fresh buyer -> rug
+        status, reasons = self._decide("hybrid", fresh_max=0.15, fresh_supply=0.9)
         self.assertEqual(status, "rug")
         self.assertIn("fresh=", reasons)
+
+    def test_hybrid_time_to_thr_off_by_default(self):
+        # time_to_thr<=60s : IC95 0,89-1,42 (n'inclut pas >1) -> OFF par défaut en hybrid
+        status, reasons = self._decide("hybrid", time_to_thr=30)
+        self.assertEqual(status, "active")
 
     def test_hybrid_clean_coin_stays_active(self):
         status, reasons = self._decide("hybrid")

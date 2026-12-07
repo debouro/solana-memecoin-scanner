@@ -195,25 +195,23 @@ class TestCompositeRules(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_hybrid_composite_and_rug_restant(self):
-        # 3 coins : rug avec same_slot=3, rug avec time_to_thr=30s, sain
-        coins = [("RUG1", 1, {"same_slot_as_dev": 3}), ("RUG2", 1, {"time_to_thr": 30}),
+        # 3 coins : rug avec same_slot=3, rug avec launch_burst=8, sain
+        coins = [("RUG1", 1, {"same_slot_as_dev": 3}), ("RUG2", 1, {"launch_burst": 8}),
                  ("OK1", 0, {})]
         for mint, rug, sig in coins:
-            db.insert_coin(self.conn, mint, "N", "S", "CR", 900.0 if sig.get("time_to_thr") else 100.0,
-                           curve_type="standard")
+            db.insert_coin(self.conn, mint, "N", "S", "CR", 100.0, curve_type="standard")
             db.insert_snapshot(self.conn, mint=mint, ts=1000.0, trigger="mcap_12000",
                                mcap_usd=12000.0, price_usd=1.0, holders=10,
                                top10_weight=0.1, creator_share=0.05,
-                               mint_auth="", freeze_auth="",
-                               time_to_threshold_s=sig.get("time_to_thr"))
-            if "same_slot_as_dev" in sig:
-                db.insert_signal(self.conn, mint, 1000.0, "same_slot_as_dev", float(sig["same_slot_as_dev"]))
+                               mint_auth="", freeze_auth="")
+            for k, v in sig.items():
+                db.insert_signal(self.conn, mint, 1000.0, k, float(v))
             db.insert_post_migration_price(self.conn, mint=mint, ts=1100.0, offset_label="+100s",
                                             price_usd=0.2 if rug else 2.0, liquidity_usd=None, volume_usd=None)
         rug_eval.compute_ground_truth(self.conn)
         report = rug_eval.eval_rules(self.conn)
-        self.assertIn("hybrid", report["rules"])
-        self.assertIn("hybrid+rugcheck>=50", report["rules"])
+        for name in ("hybrid", "hybrid+fresh15%", "hybrid+rugcheck>=50", "same_slot OR launch_burst"):
+            self.assertIn(name, report["rules"])
         hyb = report["rules"]["hybrid"]
         self.assertEqual((hyb["tp"], hyb["fp"]), (2, 0))  # les 2 rugs flaggés, le sain non
         self.assertAlmostEqual(hyb["rug_restant"], 0.0)    # plus aucun rug parmi les non-flaggés

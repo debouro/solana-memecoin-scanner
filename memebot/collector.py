@@ -727,34 +727,43 @@ class Collector:
                 self.journal.append({"type": "rugcheck_verdict", "mint": mint, "mode": "rugcheck",
                                      "score": rc_score, "rug": is_rug, "ts": ts})
         elif mode == "hybrid":
-            # Mode hybrid (collecte 3) : auth (règle dure) + same_slot_as_dev + time_to_thr
-            # + fresh_holdings (seuil 15 % par défaut). Les règles bruyantes qui flaggaient des
-            # bangers (dust, creator_rug_hist, seen_before, top10, creator_share, fees, bundle)
-            # sont désactivées ici, quelles que soient les valeurs du .env.
+            # Mode hybrid (collecte 3), calibré sur eval-rugs 07/12 (371 coins, base 15,6 %) :
+            # auth (règle dure) + same_slot_as_dev>=2 + launch_burst>=5 + seen_before>=1,
+            # fresh_holdings désactivé par défaut (lift 0,83 = anti-prédictif sur données
+            # partielles ; à réévaluer avec les logs complets). Les règles bruyantes qui
+            # flaggaient des bangers (dust, creator_rug_hist, top10, creator_share, fees,
+            # bundle, time_to_thr) sont désactivées ici, quelles que soient les valeurs du .env.
             import copy
             eff = copy.copy(self.s)
             eff.rug_dust_wallet_max = 2.0
             eff.rug_creator_rug_hist_min = 9999
-            eff.rug_seen_before_min = 9999
             eff.rug_top10_max = 2.0
             eff.rug_creator_share_max = 2.0
             eff.rug_fees_min_sol = 0.0
             eff.rug_bundle_max = -1
+            eff.rug_time_to_thr_max_s = -1.0
             eff.rug_same_slot_min = getattr(self.s, "rug_hybrid_same_slot_min", 2)
-            eff.rug_time_to_thr_max_s = getattr(self.s, "rug_hybrid_time_to_thr_max_s", 60.0)
-            eff.rug_fresh_holdings_max = getattr(self.s, "rug_hybrid_fresh_max", 0.15)
-            srow = self.conn.execute(
-                "SELECT value FROM signals WHERE mint=? AND name='same_slot_as_dev' ORDER BY as_of DESC LIMIT 1",
-                (mint,),
-            ).fetchone()
-            same_slot = srow[0] if srow else None
+            eff.rug_launch_burst_min = getattr(self.s, "rug_hybrid_launch_burst_min", 5)
+            eff.rug_seen_before_min = getattr(self.s, "rug_hybrid_seen_before_min", 1)
+            eff.rug_fresh_holdings_max = getattr(self.s, "rug_hybrid_fresh_max", 2.0)
+
+            def _sig(name):
+                r = self.conn.execute(
+                    "SELECT value FROM signals WHERE mint=? AND name=? ORDER BY as_of DESC LIMIT 1",
+                    (mint, name),
+                ).fetchone()
+                return r[0] if r else None
+
             is_rug, reasons = rug_mod.is_rug(
                 creator_share=None, top10_weight=None, fees_paid_sol=None,
                 dust_wallet_pct=None,
                 mint_auth=mint_auth, freeze_auth=freeze_auth,
                 fresh_holdings_pct=fresh_holdings_pct,
+                seen_before_count=seen_before_count,
                 bundle_buys=0,
-                same_slot_as_dev=same_slot, time_to_thr_s=time_to_thr_s,
+                same_slot_as_dev=_sig("same_slot_as_dev"),
+                launch_burst=_sig("launch_burst"),
+                time_to_thr_s=time_to_thr_s,
                 s=eff,
             )
         else:

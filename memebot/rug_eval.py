@@ -58,18 +58,21 @@ RULES = [
     ("fresh>=50%", "fresh_holdings_pct", 0.50, "ge"),
 ]
 
-# Règles composites (évaluées à part, après les règles unitaires) :
-# hybrid = auth active OU same_slot>=2 OU time_to_thr<=60s OU fresh>=15 %
+# Règles composites (évaluées à part, après les règles unitaires).
+# "hybrid" = ce que fait le mode hybrid live (calibré eval 07/12) :
+# auth OU same_slot>=2 OU launch_burst>=5 OU seen_before>=1 (fresh OFF : lift 0,83 anti-prédictif)
+_HYBRID = lambda f: (f.get("mint_auth_active") or f.get("freeze_auth_active")
+                     or (f.get("same_slot_as_dev") is not None and f["same_slot_as_dev"] >= 2)
+                     or (f.get("launch_burst") is not None and f["launch_burst"] >= 5)
+                     or (f.get("seen_before_count") is not None and f["seen_before_count"] >= 1))
 COMPOSITE_RULES = [
-    ("hybrid", lambda f: (f.get("mint_auth_active") or f.get("freeze_auth_active")
-                          or (f.get("same_slot_as_dev") is not None and f["same_slot_as_dev"] >= 2)
-                          or (f.get("time_to_threshold_s") is not None and f["time_to_threshold_s"] <= 60)
-                          or (f.get("fresh_holdings_pct") is not None and f["fresh_holdings_pct"] >= 0.15))),
-    ("hybrid+rugcheck>=50", lambda f: (f.get("mint_auth_active") or f.get("freeze_auth_active")
-                          or (f.get("same_slot_as_dev") is not None and f["same_slot_as_dev"] >= 2)
-                          or (f.get("time_to_threshold_s") is not None and f["time_to_threshold_s"] <= 60)
-                          or (f.get("fresh_holdings_pct") is not None and f["fresh_holdings_pct"] >= 0.15)
-                          or (f.get("rugcheck_score") is not None and f["rugcheck_score"] >= 50))),
+    ("hybrid", _HYBRID),
+    ("hybrid+fresh15%", lambda f: (_HYBRID(f)
+                                   or (f.get("fresh_holdings_pct") is not None and f["fresh_holdings_pct"] >= 0.15))),
+    ("hybrid+rugcheck>=50", lambda f: (_HYBRID(f)
+                                       or (f.get("rugcheck_score") is not None and f["rugcheck_score"] >= 50))),
+    ("same_slot OR launch_burst", lambda f: ((f.get("same_slot_as_dev") is not None and f["same_slot_as_dev"] >= 2)
+                                             or (f.get("launch_burst") is not None and f["launch_burst"] >= 5))),
 ]
 
 

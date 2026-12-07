@@ -23,7 +23,7 @@ def is_rug(*, creator_share=None, top10_weight=None, fees_paid_sol=None,
            dust_wallet_pct=None, fresh_holdings_pct=None, bundle_buys=0,
            pnl_pct=None, s=None, mint_auth=None, freeze_auth=None,
            seen_before_count=None, creator_rug_history=None,
-           same_slot_as_dev=None, time_to_thr_s=None) -> tuple:
+           same_slot_as_dev=None, time_to_thr_s=None, launch_burst=None) -> tuple:
     """Retourne (rug: bool, raisons: [str]).
     same_slot_as_dev / time_to_thr_s : règles "bloc de lancement" validées IC95>1 en shadow
     (lift 3,36 IC 1,00-1,83 et lift 1,51 IC 1,03-1,67) — désactivées par défaut
@@ -55,6 +55,8 @@ def is_rug(*, creator_share=None, top10_weight=None, fees_paid_sol=None,
         reasons.append(f"same_slot_as_dev x{same_slot_as_dev}")
     if time_to_thr_s is not None and 0 <= time_to_thr_s <= g("rug_time_to_thr_max_s", -1.0):
         reasons.append(f"time_to_thr={time_to_thr_s:.0f}s")
+    if launch_burst is not None and launch_burst >= g("rug_launch_burst_min", 9999):
+        reasons.append(f"launch_burst x{launch_burst}")
     if pnl_pct is not None and pnl_pct < -0.9:
         reasons.append("pnl<-90%")
     return bool(reasons), reasons
