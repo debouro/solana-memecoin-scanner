@@ -269,3 +269,13 @@ class TestRugReputationRules(unittest.TestCase):
             rug_creator_rug_hist_min = 2
         r, _ = rug.is_rug(seen_before_count=2, creator_rug_history=1, s=S())
         self.assertFalse(r)
+
+    def test_bundle_desactivable_via_rug_bundle_max(self):
+        # recalibrage eval-rugs 07/12 : bundle>0 est anti-prédictif (AUC 0,29) -> RUG_BUNDLE_MAX=-1
+        from memebot import rug
+        r, why = rug.is_rug(bundle_buys=5, s=None)
+        self.assertTrue(r)  # défaut : bundle > 0 -> rug (comportement historique)
+        class S:
+            rug_bundle_max = -1
+        r, _ = rug.is_rug(bundle_buys=5, s=S())
+        self.assertFalse(r)

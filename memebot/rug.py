@@ -8,7 +8,9 @@ Seuils lus via getattr(settings, ...) avec défauts, ajustables dans le .env :
 - rug_fresh_holdings_max (0.9)   : % de holders "fresh" (créés < 1 h)
 - mint_auth / freeze_auth actifs : autorité non révoquée ("" = révoquée = ok, None = inconnu) -> rug
                                    (pump.fun révoque les deux à la création)
-- bundle                       : au moins un achat bundle -> rug
+- bundle                       : achats bundle > rug_bundle_max (0) -> rug.
+                                   DÉSACTIVABLE (RUG_BUNDLE_MAX=-1) : calibré par eval-rugs
+                                   07/12 (270 coins, 25 rugs) — bundle>0 avait AUC 0,29 (anti-prédictif)
 - pnl < -90 % (rétrospectif)     : chute brutale
 - seen_before_count (rug_seen_before_min, 2)     : nb de premiers acheteurs déjà vus sur un
                                                    coin connu-rug AVANT t_décision (point-in-time)
@@ -42,7 +44,8 @@ def is_rug(*, creator_share=None, top10_weight=None, fees_paid_sol=None,
         reasons.append(f"seen_before x{seen_before_count}")
     if creator_rug_history is not None and creator_rug_history >= g("rug_creator_rug_hist_min", 1):
         reasons.append(f"creator_rug_hist x{creator_rug_history}")
-    if bundle_buys and bundle_buys > 0:
+    bmax = g("rug_bundle_max", 0)
+    if bmax >= 0 and bundle_buys and bundle_buys > bmax:  # bmax < 0 = règle désactivée
         reasons.append(f"bundle x{bundle_buys}")
     if pnl_pct is not None and pnl_pct < -0.9:
         reasons.append("pnl<-90%")
