@@ -195,8 +195,8 @@ class TestCompositeRules(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_hybrid_composite_and_rug_restant(self):
-        # 3 coins : rug avec same_slot=3, rug avec launch_burst=8, sain
-        coins = [("RUG1", 1, {"same_slot_as_dev": 3}), ("RUG2", 1, {"launch_burst": 8}),
+        # 3 coins : 2 rugs avec same_slot=3, 1 sain (hybrid = auth OR same_slot>=2 OR seen_before>=1)
+        coins = [("RUG1", 1, {"same_slot_as_dev": 3}), ("RUG2", 1, {"same_slot_as_dev": 4}),
                  ("OK1", 0, {})]
         for mint, rug, sig in coins:
             db.insert_coin(self.conn, mint, "N", "S", "CR", 100.0, curve_type="standard")
@@ -210,7 +210,9 @@ class TestCompositeRules(unittest.TestCase):
                                             price_usd=0.2 if rug else 2.0, liquidity_usd=None, volume_usd=None)
         rug_eval.compute_ground_truth(self.conn)
         report = rug_eval.eval_rules(self.conn)
-        for name in ("hybrid", "hybrid+fresh15%", "hybrid+rugcheck>=50", "same_slot OR launch_burst"):
+        for name in ("hybrid", "hybrid+fresh15%", "hybrid+rugcheck>=50",
+                     "same_slot>=2 seul", "launch_block_share>=50% seul",
+                     "launch_block_share>=30%", "launch_block_share>=70%"):
             self.assertIn(name, report["rules"])
         hyb = report["rules"]["hybrid"]
         self.assertEqual((hyb["tp"], hyb["fp"]), (2, 0))  # les 2 rugs flaggés, le sain non

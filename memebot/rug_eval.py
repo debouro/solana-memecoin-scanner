@@ -50,6 +50,11 @@ RULES = [
     # features "bloc de lancement" (mesure seule, pas de règle live)
     ("launch_block_buyers>=5", "launch_block_buyers", 5, "ge"),
     ("same_slot_as_dev>=2", "same_slot_as_dev", 2, "ge"),
+    # launch_block_share = burst/total : invariant d'échelle (le burst absolu explose avec
+    # les logs complets : 67-110 sur des coins sains -> faux positifs en live 08/12)
+    ("launch_block_share>=30%", "launch_block_share", 0.30, "ge"),
+    ("launch_block_share>=50%", "launch_block_share", 0.50, "ge"),
+    ("launch_block_share>=70%", "launch_block_share", 0.70, "ge"),
     # fresh_holdings à plusieurs seuils (seuil perso 15 % observé sur padre ; l'ancienne
     # règle >=90 % était mesurée sur des trades incomplets -> à réévaluer avec logs complets)
     ("fresh>=13%", "fresh_holdings_pct", 0.13, "ge"),
@@ -63,7 +68,6 @@ RULES = [
 # auth OU same_slot>=2 OU launch_burst>=5 OU seen_before>=1 (fresh OFF : lift 0,83 anti-prédictif)
 _HYBRID = lambda f: (f.get("mint_auth_active") or f.get("freeze_auth_active")
                      or (f.get("same_slot_as_dev") is not None and f["same_slot_as_dev"] >= 2)
-                     or (f.get("launch_burst") is not None and f["launch_burst"] >= 5)
                      or (f.get("seen_before_count") is not None and f["seen_before_count"] >= 1))
 COMPOSITE_RULES = [
     ("hybrid", _HYBRID),
@@ -71,8 +75,9 @@ COMPOSITE_RULES = [
                                    or (f.get("fresh_holdings_pct") is not None and f["fresh_holdings_pct"] >= 0.15))),
     ("hybrid+rugcheck>=50", lambda f: (_HYBRID(f)
                                        or (f.get("rugcheck_score") is not None and f["rugcheck_score"] >= 50))),
-    ("same_slot OR launch_burst", lambda f: ((f.get("same_slot_as_dev") is not None and f["same_slot_as_dev"] >= 2)
-                                             or (f.get("launch_burst") is not None and f["launch_burst"] >= 5))),
+    ("same_slot>=2 seul", lambda f: (f.get("same_slot_as_dev") is not None and f["same_slot_as_dev"] >= 2)),
+    ("launch_block_share>=50% seul", lambda f: (f.get("launch_block_share") is not None
+                                                 and f["launch_block_share"] >= 0.50)),
 ]
 
 
@@ -274,7 +279,7 @@ def eval_rules(conn, tier="mcap_12000", n_boot=200, seed=42, with_reputation=Tru
             feat["dev_sold_pct"] = snap[12]
             feat["rugcheck_score"] = snap[13]
         # signaux gratuits stockés à la décision (backfill Phase 2.4)
-        for sname in ("sigs_total", "launch_burst", "launch_block_buyers", "same_slot_as_dev"):
+        for sname in ("sigs_total", "launch_burst", "launch_block_share", "launch_block_buyers", "same_slot_as_dev"):
             srow = conn.execute(
                 "SELECT value FROM signals WHERE mint=? AND name=? ORDER BY as_of DESC LIMIT 1",
                 (mint, sname),

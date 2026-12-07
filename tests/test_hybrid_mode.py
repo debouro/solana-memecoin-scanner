@@ -42,7 +42,7 @@ class TestHybridMode(unittest.TestCase):
         col.rpc.lamports = 2_039_280 + 8_000_000_000
         col.s.rug_mode = mode
         col.s.rug_hybrid_same_slot_min = 2
-        col.s.rug_hybrid_launch_burst_min = 5
+        col.s.rug_hybrid_launch_burst_min = 9999  # off par défaut (faux positifs live avec logs complets)
         col.s.rug_hybrid_seen_before_min = 1
         col.s.rug_hybrid_fresh_max = fresh_max
         db.insert_coin(conn, self.MINT, "C", "C", "cr", 1000.0, curve_type="standard")
@@ -85,10 +85,38 @@ class TestHybridMode(unittest.TestCase):
         self.assertEqual(status, "rug")
         self.assertIn("same_slot_as_dev", reasons)
 
-    def test_hybrid_flags_launch_burst(self):
+    def test_hybrid_launch_burst_off_by_default_launch_block_share_toggleable(self):
+        # launch_burst ABSOLU off par défaut (faux positifs live avec logs complets :
+        # burst 67-110 sur coins sains). La version relative launch_block_share reste activable.
         status, reasons = self._decide("hybrid", launch_burst=8)
+        self.assertEqual(status, "active")  # plus de flag sur le burst absolu
+        self.assertNotIn("launch_burst", reasons)
+
+    def test_hybrid_flags_launch_block_share(self):
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = FakeRpcPoll(curves={})
+        col.rpc.lamports = 2_039_280 + 8_000_000_000
+        col.s.rug_mode = "hybrid"
+        col.s.rug_hybrid_same_slot_min = 2
+        col.s.rug_hybrid_launch_burst_min = 9999
+        col.s.rug_hybrid_launch_block_share_min = 0.5
+        col.s.rug_hybrid_seen_before_min = 1
+        col.s.rug_hybrid_fresh_max = 2.0
+        db.insert_coin(conn, self.MINT, "C", "C", "cr", 1000.0, curve_type="standard")
+        db.insert_signal(conn, self.MINT, 2000.0, "launch_block_share", 0.8)
+        col.dexscreener = FakeDex({self.MINT: 13000.0})
+        import memebot.sources.rugcheck as rc
+        orig = rc.fetch_summary
+        rc.fetch_summary = lambda m, timeout_s=10.0: {"score": 10, "risks": [], "lpLockedPct": 100}
+        try:
+            raw = make_account(3_300_000_000_000, 30_000_000_000, 0, 0, 1_000_000_000_000_000)
+            col.process_coin(self.MINT, 2000.0, raw, dex_fallback=True)
+        finally:
+            rc.fetch_summary = orig
+        status = conn.execute("SELECT status FROM coins WHERE mint=?", (self.MINT,)).fetchone()[0]
+        reasons = db.get_meta(conn, f"rug_reasons_{self.MINT}") or ""
         self.assertEqual(status, "rug")
-        self.assertIn("launch_burst", reasons)
+        self.assertIn("launch_block_share", reasons)
 
     def test_hybrid_fresh_off_by_default_but_toggleable(self):
         # fresh>=15 % est anti-prédictif sur données partielles (lift 0,83, eval 07/12)

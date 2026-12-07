@@ -743,7 +743,8 @@ class Collector:
             eff.rug_bundle_max = -1
             eff.rug_time_to_thr_max_s = -1.0
             eff.rug_same_slot_min = getattr(self.s, "rug_hybrid_same_slot_min", 2)
-            eff.rug_launch_burst_min = getattr(self.s, "rug_hybrid_launch_burst_min", 5)
+            eff.rug_launch_burst_min = getattr(self.s, "rug_hybrid_launch_burst_min", 9999)
+            eff.rug_launch_block_share_min = getattr(self.s, "rug_hybrid_launch_block_share_min", 9999.0)
             eff.rug_seen_before_min = getattr(self.s, "rug_hybrid_seen_before_min", 1)
             eff.rug_fresh_holdings_max = getattr(self.s, "rug_hybrid_fresh_max", 2.0)
 
@@ -763,6 +764,7 @@ class Collector:
                 bundle_buys=0,
                 same_slot_as_dev=_sig("same_slot_as_dev"),
                 launch_burst=_sig("launch_burst"),
+                launch_block_share=_sig("launch_block_share"),
                 time_to_thr_s=time_to_thr_s,
                 s=eff,
             )
@@ -1222,6 +1224,12 @@ class Collector:
         slots = [s.get("slot") or 0 for s in sigs_meta]
         launch_burst = sum(1 for sl in slots if sl <= min(slots) + 2) if slots else 0
         db.insert_signal(self.conn, mint, ts, "launch_burst", float(launch_burst))
+        # Version RELATIVE (invariante d'échelle) : avec les logs complets, le burst absolu
+        # monte avec la popularité du coin (67-110 sur des coins sains) -> c'est la PART du
+        # burst dans le total des signatures qui discrimine.
+        if sigs_meta:
+            db.insert_signal(self.conn, mint, ts, "launch_block_share",
+                             float(launch_burst) / float(len(sigs_meta)))
         complete = len(sigs_meta) < self.DECISION_SIG_LIMIT
         db.set_meta(self.conn, f"trade_coverage_incomplete_{mint}", "0" if complete else "1")
         new_sigs = [
