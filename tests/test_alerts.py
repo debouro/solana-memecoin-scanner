@@ -179,3 +179,19 @@ if __name__ == "__main__":
         self.assertIn("Profil A 4/6 (2 inconnus)", text)
         self.assertIn("├ Montée — —", text)
         self.assertIn("├ Holders — —", text)
+
+    def test_dev_sold_affichage(self):
+        from memebot import alerts
+        info = {"name": "X", "symbol": "X", "now": 2000.0, "zone_mcap_usd": 12000.0,
+                "velocity_usd_min": 10.0, "creator_share_pct": 5.0, "bundles_count": 0,
+                "holders": 150, "mcap_usd": 12500.0, "dev_sold_pct": 0.75}
+        checks = alerts.profile_checks(info)
+        dev = next(c for c in checks if c["label"] == "Dev")
+        self.assertIs(dev["ok"], False)  # 75 % > 50 % -> ❌
+        self.assertIn("75 %", dev["detail"])
+        text, _ = alerts.format_alert("mintX", info, status="non confirmé")
+        self.assertIn("a vendu 75 %", text)
+        # dev_sold inconnu -> repli sur creator_share, et None -> "—"
+        info2 = dict(info, dev_sold_pct=None)
+        dev2 = next(c for c in alerts.profile_checks(info2) if c["label"] == "Dev")
+        self.assertIs(dev2["ok"], True)

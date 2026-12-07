@@ -1366,13 +1366,17 @@ class TestPhase1Brief(unittest.TestCase):
 
     def test_dev_initial_buy_et_discovered_late(self):
         col, conn, journal = self._col()
+        # unités vérifiées 07/12 : initialBuy = tokens UI, solAmount = SOL dépensés
         col.handle_new_token({"mint": "WS1", "name": "A", "symbol": "A", "traderPublicKey": "cr",
-                               "timestamp": 1000.0, "pool": "pump", "initialBuy": 1.5,
-                               "tokenAmount": 500.0})
+                               "timestamp": 1000.0, "pool": "pump", "initialBuy": 265758513.89,
+                               "solAmount": 9.876543208})
         row = conn.execute(
             "SELECT source, discovered_late, dev_initial_buy_sol, dev_initial_buy_tokens "
             "FROM coins WHERE mint='WS1'").fetchone()
-        self.assertEqual(row, ("ws_new_token", 0, 1.5, 500.0))
+        self.assertEqual(row[0], "ws_new_token")
+        self.assertEqual(row[1], 0)
+        self.assertAlmostEqual(row[2], 9.876543208)     # SOL
+        self.assertAlmostEqual(row[3], 265758513.89)     # tokens UI
         # boosts DexScreener -> découvert tard
         col.handle_new_token({"mint": "B1", "timestamp": time.time(), "pool": "pump",
                                "source": "dexscreener_boosts"})
@@ -1499,3 +1503,33 @@ class TestDasHoldersChain(unittest.TestCase):
             "SELECT dust_wallet_pct FROM snapshots WHERE mint=? AND trigger='mcap_12000'", (self.MINT,)
         ).fetchone()
         self.assertAlmostEqual(row[0], 1 / 3, places=9)
+
+    def test_dev_sold_pct_depuis_das_et_initial_buy(self):
+        # Phase 2.3 : dev_sold_pct = 1 - solde créateur actuel / achat initial.
+        # initialBuy = tokens UI (265758513.89 -> raw = *1e6) ; solde DAS en raw.
+        col, conn, journal = self._col()
+        # achat initial du dev : 100M UI = 1e14 raw ; il lui reste 25M UI = 2.5e13 raw -> vendu 75 %
+        conn.execute("UPDATE coins SET dev_initial_buy_tokens=? WHERE mint=?", (100_000_000.0, self.MINT))
+        curve_pda = col.rpc.bonding_curve_address(self.MINT)
+        curve_ata = bonding.token_account_address(curve_pda, self.MINT, bonding.TOKEN_2022_PROGRAM_ID)
+        col.rpc.token_accounts = {self.MINT: [
+            {"owner": curve_ata, "amount_raw": 800_000_000_000_000},
+            {"owner": self.CREATOR, "amount_raw": 25_000_000_000_000},
+            {"owner": "w1", "amount_raw": 175_000_000_000_000},
+        ]}
+        self._decide(col)
+        row = conn.execute(
+            "SELECT dev_sold_pct FROM snapshots WHERE mint=? AND trigger='mcap_12000'", (self.MINT,)
+        ).fetchone()
+        self.assertAlmostEqual(row[0], 0.75, places=9)
+
+    def test_dev_initial_buy_mapping_unites(self):
+        # unités vérifiées 07/12 : initialBuy = tokens UI, solAmount = SOL
+        col, conn, journal = self._col()
+        col.handle_new_token({"mint": "WS2", "traderPublicKey": "cr", "timestamp": 1000.0,
+                               "pool": "pump", "initialBuy": 265758513.89, "solAmount": 9.876543208})
+        row = conn.execute(
+            "SELECT dev_initial_buy_sol, dev_initial_buy_tokens FROM coins WHERE mint='WS2'"
+        ).fetchone()
+        self.assertAlmostEqual(row[0], 9.876543208)        # SOL
+        self.assertAlmostEqual(row[1], 265758513.89)        # tokens UI

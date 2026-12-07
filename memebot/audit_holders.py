@@ -120,14 +120,15 @@ def das_holder_stats(rpc, mint: str, creator: str | None) -> dict:
     amounts = sorted((a["amount_raw"] for a in live), reverse=True)
     top10 = sum(amounts[:10]) / sold if amounts else None
     creator_share = None
+    creator_bal_raw = None
     if creator:
-        cbal = sum(a["amount_raw"] for a in live if a["owner"] == creator)
-        creator_share = cbal / sold
+        creator_bal_raw = sum(a["amount_raw"] for a in live if a["owner"] == creator)
+        creator_share = creator_bal_raw / sold
     # top 200 owners par solde : sert au calcul du dust_wallet_pct (Phase 2.2 — plus fiable
     # que les acheteurs de la table trades, qui dépendent de la complétude du backfill)
     owners_top = [a["owner"] for a in sorted(live, key=lambda a: -a["amount_raw"])[:200]]
     return {"holders_chain": holders_chain, "top10_weight": top10, "creator_share": creator_share,
-            "owners_top": owners_top, "error": None}
+            "creator_balance_raw": creator_bal_raw, "owners_top": owners_top, "error": None}
 
 
 def audit_holders(conn, rpc, limit: int = 50, hours: float = 6.0, now: float | None = None) -> dict:

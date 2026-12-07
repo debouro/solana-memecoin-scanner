@@ -173,3 +173,13 @@ class TestEvalNewFeatures(unittest.TestCase):
             self.assertIn(name, rep["rules"])
             self.assertGreater(rep["rules"][name]["n_eval"], 0)
         self.assertEqual(rep["rules"]["time_to_thr<=60s"]["tp"] + rep["rules"]["time_to_thr<=60s"]["fp"], 1)
+
+    def test_regle_dev_sold_dans_eval(self):
+        db.insert_coin(self.conn, MINT, "N", "S", CREATOR, 900.0, curve_type="standard")
+        db.insert_snapshot(self.conn, mint=MINT, ts=1000.0, trigger="mcap_12000",
+                           mcap_usd=12000.0, price_usd=1.0, holders=None,
+                           top10_weight=None, creator_share=None, dev_sold_pct=0.8)
+        rug_eval.compute_ground_truth(self.conn)
+        rep = rug_eval.eval_rules(self.conn, with_reputation=False)
+        self.assertIn("dev_sold>=50%", rep["rules"])
+        self.assertEqual(rep["rules"]["dev_sold>=50%"]["tp"] + rep["rules"]["dev_sold>=50%"]["fp"], 1)

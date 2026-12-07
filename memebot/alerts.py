@@ -14,6 +14,7 @@ PROFILE_A_ZONE_MIN_USD = 12000.0
 PROFILE_A_ZONE_MAX_USD = 20000.0
 PROFILE_A_MIN_HOLDERS = 100
 PROFILE_A_MAX_DEV_PCT = 10.0
+DEV_SOLD_MAX_PCT = 50.0  # affichage Profil A : le dev a vendu > 50 % de son achat initial -> ❌
 TOP10_RULE_PCT = 25.0
 FEES_RULE_MIN_SOL = 2.0    # fees payées à 12k$ < 2 SOL -> suspect (meme seuil que rug.py)
 DUST_RULE_MAX_PCT = 50.0   # >= 50 % de wallets poussière -> suspect (meme seuil que rug.py)
@@ -77,13 +78,18 @@ def profile_checks(info: dict):
     bundles = info.get("bundles_count")
     holders_n = info.get("holders")
     mcap = info.get("mcap_usd")
+    dev_sold = info.get("dev_sold_pct")
     checks = [
         {"label": "Zone", "ok": tri(zone is not None and PROFILE_A_ZONE_MIN_USD <= zone <= PROFILE_A_ZONE_MAX_USD) if zone is not None else None,
          "detail": fmt_usd(zone)},
         {"label": "Montée", "ok": tri(vel > 0) if vel is not None else None,
          "detail": (fmt_usd(vel) + "/min") if vel is not None else "—"},
-        {"label": "Dev", "ok": tri(dev < PROFILE_A_MAX_DEV_PCT) if dev is not None else None,
-         "detail": fmt_pct(dev)},
+        {"label": "Dev",
+         "ok": (tri(dev_sold <= DEV_SOLD_MAX_PCT / 100) if dev_sold is not None
+                else (tri(dev < PROFILE_A_MAX_DEV_PCT) if dev is not None else None)),
+         "detail": ((f"a vendu {dev_sold * 100:.0f} % de l'achat initial" if dev_sold > 0
+                     else "n'a rien vendu de l'achat initial") if dev_sold is not None
+                    else fmt_pct(dev))},
         {"label": "Bundles", "ok": tri(bundles == 0) if bundles is not None else None,
          "detail": str(bundles) if bundles is not None else "—"},
         {"label": "Holders", "ok": tri(holders_n >= PROFILE_A_MIN_HOLDERS) if holders_n is not None else None,

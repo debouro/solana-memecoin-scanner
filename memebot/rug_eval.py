@@ -45,6 +45,7 @@ RULES = [
     ("launch_burst>=5", "launch_burst", 5, "ge"),
     ("sigs_total>=100", "sigs_total", 100, "ge"),
     ("holders_chain<20", "holders_chain", 20, "lt"),
+    ("dev_sold>=50%", "dev_sold_pct", 0.5, "ge"),
 ]
 
 
@@ -221,7 +222,7 @@ def eval_rules(conn, tier="mcap_12000", n_boot=200, seed=42, with_reputation=Tru
         snap = conn.execute(
             "SELECT fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, top10_weight_chain, "
             "creator_share_chain, creator_prior_launches, top10_weight, creator_share, "
-            "velocity_usd_min, time_to_threshold_s, holders_chain FROM snapshots "
+            "velocity_usd_min, time_to_threshold_s, holders_chain, dev_sold_pct FROM snapshots "
             "WHERE mint=? AND trigger=? ORDER BY ts LIMIT 1",
             (mint, tier),
         ).fetchone()
@@ -243,6 +244,7 @@ def eval_rules(conn, tier="mcap_12000", n_boot=200, seed=42, with_reputation=Tru
             feat["velocity_usd_min"] = snap[9]
             feat["time_to_threshold_s"] = snap[10]
             feat["holders_chain"] = snap[11]
+            feat["dev_sold_pct"] = snap[12]
         # signaux gratuits stockés à la décision (backfill Phase 2.4)
         for sname in ("sigs_total", "launch_burst"):
             srow = conn.execute(

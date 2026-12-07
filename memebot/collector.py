@@ -256,12 +256,11 @@ class Collector:
         uri = event.get("uri") or event.get("metadataUri")
         created = event.get("timestamp") or time.time()
         source = event.get("source") or "ws_new_token"
-        # Achat initial du créateur (champ initialBuy de l'event de création ; solAmount en repli).
-        # Unités telles que reçues (Phase 0 du brief : à vérifier) ; NULL si absent -> jamais 0.
-        dev_buy_sol = event.get("initialBuy")
-        if dev_buy_sol is None:
-            dev_buy_sol = event.get("solAmount")
-        dev_buy_tokens = event.get("tokenAmount")
+        # Achat initial du créateur — unités vérifiées 07/12 sur un vrai event PumpPortal :
+        # initialBuy = TOKENS UI (ex. 265758513.89), solAmount = SOL dépensés (ex. 9.87).
+        # NULL si absent (backfill/boosts) -> jamais 0.
+        dev_buy_sol = event.get("solAmount")
+        dev_buy_tokens = event.get("initialBuy")
         # Coin découvert tard (boosts DexScreener, ou backfill HTTP d'un coin déjà vieux de > 60 s
         # au moment de la découverte) : exclu du rug-check, des alertes et des labels.
         discovered_late = 0
@@ -410,6 +409,7 @@ class Collector:
         rep = None
         velocity_usd_min = None
         time_to_thr = None
+        dev_sold = None
         if is_decision:
             crow0 = self.conn.execute("SELECT created_at FROM coins WHERE mint=?", (mint,)).fetchone()
             created_at0 = crow0[0] if crow0 else None
@@ -426,6 +426,14 @@ class Collector:
                     velocity_usd_min = (mcap_usd - ref[1]) / dt_min
             # âge au franchissement du seuil (un coin à 12k$ en quelques secondes = profil insider)
             time_to_thr = (ts - created_at0) if created_at0 else None
+            # Phase 2.3 : part vendue de l'achat initial du dev (affichage + eval, PAS une règle
+            # rug pour l'instant). initialBuy est en tokens UI (decimals 6) -> raw = UI * 1e6.
+            cbal = (chain or {}).get("creator_balance_raw")
+            irow = self.conn.execute(
+                "SELECT dev_initial_buy_tokens FROM coins WHERE mint=?", (mint,)
+            ).fetchone()
+            if cbal is not None and irow and irow[0]:
+                dev_sold = min(1.0, max(0.0, 1.0 - cbal / (irow[0] * 1_000_000)))
             # Réputation inter-coins STRICTEMENT point-in-time pour le rug-check live :
             # on remplit d'abord rug_eval pour les coins dont le rug est DÉJÀ connu à ts
             # (t_dec + 900 s <= ts), puis on calcule seen_before / creator_rug_history.
@@ -480,6 +488,7 @@ class Collector:
                 velocity_usd_min=velocity_usd_min if is_dec else None,
                 time_to_threshold_s=time_to_thr if is_dec else None,
                 holders_chain=(chain or {}).get("holders_chain") if is_dec else None,
+                dev_sold_pct=dev_sold if is_dec else None,
             )
             self.journal.append({"type": "snapshot", "mint": mint, "trigger": trigger.label,
                                  "mcap_usd": mcap_usd, "price_usd": price_usd, "ts": trigger.at_ts})
@@ -823,7 +832,7 @@ class Collector:
                 self.journal.append({"type": "alert_error", "mint": mint, "error": str(exc), "ts": ts})
             return
         snaps = self.conn.execute(
-            "SELECT mcap_usd, holders, top10_weight, creator_share, ts, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, top10_weight_chain, creator_share_chain, velocity_usd_min, holders_chain "
+            "SELECT mcap_usd, holders, top10_weight, creator_share, ts, fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, top10_weight_chain, creator_share_chain, velocity_usd_min, holders_chain, dev_sold_pct "
             "FROM snapshots WHERE mint=? ORDER BY ts DESC LIMIT 2",
             (mint,),
         ).fetchall()
@@ -839,7 +848,7 @@ class Collector:
             dt_min = (snaps[0][4] - snaps[1][4]) / 60.0
             if dt_min > 0:
                 velocity_usd_min = (snaps[0][0] - snaps[1][0]) / dt_min
-        last = snaps[0] if snaps else (None,) * 13
+        last = snaps[0] if snaps else (None,) * 14
         threshold = self.s.mcap_thresholds_usd[0]
         info = {
             "name": row[0] if row else None,
@@ -858,6 +867,7 @@ class Collector:
             "velocity_usd_min": velocity_usd_min,
             # holders on-chain (DAS) prioritaire, repli sur le comptage depuis les trades
             "holders": (last[12] if last[12] is not None else last[1]),
+            "dev_sold_pct": last[13],
             # priorité aux valeurs on-chain (même instant), repli sur les stats trades
             "top10_pct": ((last[9] if last[9] is not None else last[2]) * 100)
                          if (last[9] is not None or last[2] is not None) else None,
