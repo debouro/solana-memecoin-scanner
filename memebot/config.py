@@ -174,6 +174,12 @@ class Settings:
     # Affichage Profil A : le dev a vendu > DEV_SOLD_MAX_PCT % de son achat initial -> ❌
     dev_sold_max_pct: float = _env_float("DEV_SOLD_MAX_PCT", 50.0)
 
+    # Collecte 3 : ingestion logs WS par coin (logsSubscribe mentions=[courbe], 1 connexion,
+    # 0 crédit DAS) -> signatures temps réel (table coin_sigs), historique complet à t0.
+    # Désactivé par défaut : activer avec LOGS_WS_ENABLED=1 au lancement de la collecte 3.
+    logs_ws_enabled: bool = _env_bool("LOGS_WS_ENABLED", False)
+    logs_ws_max_subs: int = _env_int("LOGS_WS_MAX_SUBS", 200)
+
     journal_keep_days: int = _env_int("JOURNAL_KEEP_DAYS", 60)
     journal_max_mb: int = _env_int("JOURNAL_MAX_MB", 12000)
 

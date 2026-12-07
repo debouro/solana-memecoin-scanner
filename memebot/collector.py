@@ -219,6 +219,17 @@ class Collector:
         self._ws_alerted = set()  # flux déjà signalé coupé (évite le spam)
         self._api_last_ok_ts = None  # dernière réponse JSON valide de l'API pump.fun
         self._api_alerted = False
+        # Collecte 3 : logs WS par coin (0 crédit) — None si LOGS_WS_ENABLED=0
+        self.logs_ws = None
+        if getattr(settings, "logs_ws_enabled", False):
+            from .sources.logs_ws import LogsSubscriber, curve_pda, ws_url_for
+            helius = next((u for u in settings.solana_rpc_urls if "helius" in u), settings.solana_rpc_urls[0])
+            self._curve_pda = lambda m: curve_pda(m, settings.pumpfun_program_id)
+            self.logs_ws = LogsSubscriber(
+                ws_url_for(helius), self._on_log_sig,
+                max_subs=getattr(settings, "logs_ws_max_subs", 200),
+                journal=journal, program_id=settings.pumpfun_program_id,
+            )
 
     def sol_price_usd(self):
         now = time.time()
@@ -1009,6 +1020,13 @@ class Collector:
         subset = (tracked[start:] + tracked[:start])[: self.CURVE_COINS_PER_CYCLE]
         watch_set = set(watch_only)
         self._tracked_mints = set(tracked) | watch_set
+        if self.logs_ws is not None:
+            # Abonnements logs par coin suivi (1 WS, plafond max_subs) : priorité aux jeunes
+            # et aux proches d'un seuil, puis le reste du tracked set.
+            young_set = set(young)
+            ordered = (young[: self.YOUNG_ALWAYS_CAP] + sorted(near)
+                       + [m for m in tracked if m not in near and m not in young_set])
+            self.logs_ws.sync([(m, self._curve_pda(m)) for m in ordered])
         mints = sorted(priority | set(subset) | watch_set)
         rss = _rss_mb()
         if rss and ts - self._rss_last > 60:
@@ -1198,6 +1216,15 @@ class Collector:
             same = len({t for sl, t, ic in with_slot if sl == dev_slot and not ic})
             db.insert_signal(self.conn, mint, ts, "same_slot_as_dev", float(same))
 
+    def _on_log_sig(self, mint, signature, slot, err, ts) -> None:
+        """Réception d'une signature via les logs WS du programme (collecte 3, 0 crédit) :
+        on stocke la signature (table coin_sigs) et on marque le coin couvert par les logs."""
+        if err:
+            return  # transaction en erreur : ignorée (comme recent_signatures)
+        db.insert_coin_sig(self.conn, signature=signature, mint=mint, slot=slot, ts=ts)
+        if db.get_meta(self.conn, f"logs_cov_{mint}") != "1":
+            db.set_meta(self.conn, f"logs_cov_{mint}", "1")
+
     def _ingest_sigs(self, mint, creator, sigs, ts, budget, prefer="helius") -> int:
         """Télécharge et insère les trades des signatures `sigs` (max `budget` getTransaction)."""
         inserted = 0
@@ -1280,12 +1307,21 @@ class Collector:
         self._trade_cycle += 1
         subset = (rows[start:] + rows[:start])[: self.TRADE_COINS_PER_CYCLE]
         total_sigs = total_new = total_inserted = total_walked = 0
+        logs_on = self.logs_ws is not None and self.logs_ws.connected
         for mint, creator in subset:
-            try:
-                sigs = self.rpc.recent_signatures(mint, limit=self.TRADE_SIG_LIMIT)
-            except Exception as exc:
-                self.journal.append({"type": "trade_poll_error", "mint": mint, "error": str(exc), "ts": ts})
-                continue
+            # Collecte 3 : coin couvert par les logs WS -> signatures déjà en base (coin_sigs),
+            # 0 appel getSignaturesForAddress (10 crédits économisés) ; on ne fait que les
+            # getTransaction des signatures pas encore traduites. Pas de curseur `until` :
+            # les logs donnent l'historique complet depuis la création.
+            logs_path = logs_on and db.get_meta(self.conn, f"logs_cov_{mint}") == "1"
+            if logs_path:
+                sigs = db.get_unprocessed_coin_sigs(self.conn, mint, limit=self.TRADE_SIG_LIMIT)
+            else:
+                try:
+                    sigs = self.rpc.recent_signatures(mint, limit=self.TRADE_SIG_LIMIT)
+                except Exception as exc:
+                    self.journal.append({"type": "trade_poll_error", "mint": mint, "error": str(exc), "ts": ts})
+                    continue
             total_sigs += len(sigs)
             new_sigs = [
                 s for s in sigs
@@ -1295,7 +1331,7 @@ class Collector:
             ]
             total_new += len(new_sigs)
             total_inserted += self._ingest_sigs(mint, creator, new_sigs, ts, self.TRADE_TX_PER_COIN)
-            if not sigs:
+            if logs_path or not sigs:
                 continue
             # curseur de marche arrière dans l'historique du coin
             cursor = db.get_meta(self.conn, f"tsig_{mint}")
@@ -1477,6 +1513,8 @@ class Collector:
         ]
         if self.pumpfun_api is not None and getattr(self.s, "new_token_backfill_enabled", True):
             tasks.append(asyncio.create_task(self._backfill_loop()))
+        if self.logs_ws is not None:
+            tasks.append(asyncio.create_task(self.logs_ws.run(lambda: self._stop.exists())))
 
         async def watch_stop():
             # STOP doit être honoré même si une boucle WS est bloquée sans événement entrant

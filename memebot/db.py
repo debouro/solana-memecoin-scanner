@@ -136,6 +136,13 @@ CREATE TABLE IF NOT EXISTS coin_meta (
     source TEXT,
     fetched_ts REAL
 );
+CREATE TABLE IF NOT EXISTS coin_sigs (
+    signature TEXT NOT NULL,
+    mint TEXT NOT NULL,
+    slot INTEGER,
+    first_seen_ts REAL NOT NULL,
+    PRIMARY KEY (signature, mint)
+);
 """
 
 
@@ -253,6 +260,32 @@ def insert_trade(conn, *, signature, mint, ts, side, sol_amount, token_amount, t
     if commit:
         conn.commit()
     return cur.rowcount > 0
+
+
+def insert_coin_sig(conn, *, signature, mint, slot, ts, commit: bool = True) -> bool:
+    """Signature vue via les logs WS du programme (logsSubscribe mentions=[courbe]).
+    Idempotente (INSERT OR IGNORE). Retourne True si nouvelle signature."""
+    cur = conn.execute(
+        "INSERT OR IGNORE INTO coin_sigs(signature, mint, slot, first_seen_ts) VALUES (?, ?, ?, ?)",
+        (signature, mint, slot, ts),
+    )
+    if commit:
+        conn.commit()
+    return cur.rowcount > 0
+
+
+def get_unprocessed_coin_sigs(conn, mint: str, limit: int = 100) -> list:
+    """Signatures vues en logs mais pas encore traduites en trades (getTransaction pas encore
+    fait) -> historique complet à t0 pour la décision 12k$."""
+    return [
+        r[0]
+        for r in conn.execute(
+            "SELECT cs.signature FROM coin_sigs cs WHERE cs.mint=? "
+            "AND NOT EXISTS (SELECT 1 FROM trades t WHERE t.signature=cs.signature AND t.mint=cs.mint) "
+            "ORDER BY cs.slot ASC LIMIT ?",
+            (mint, limit),
+        ).fetchall()
+    ]
 
 
 def update_trade_flags(conn, *, signature, is_creator=None, is_bundle=None) -> None:
