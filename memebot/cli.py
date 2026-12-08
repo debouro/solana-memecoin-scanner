@@ -12,6 +12,9 @@ from .paper_guard import assert_paper_mode
 
 def main(argv=None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # httpx logge les URL complètes (token Telegram compris) -> on coupe
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     parser = argparse.ArgumentParser(prog="memebot")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("init-db", help="créer la base SQLite")
@@ -75,6 +78,15 @@ def main(argv=None) -> None:
             raise SystemExit("Une autre instance tourne déjà (fichier verrou memebot.lock présent).")
         try:
             conn = db.connect(settings.database_path)
+            # version du code dans la base -> segmentation période par période des analyses
+            import subprocess
+            try:
+                head = subprocess.run(["git", "rev-parse", "--short", "HEAD"],
+                                      capture_output=True, text=True, timeout=5).stdout.strip()
+            except Exception:
+                head = "?"
+            db.set_meta(conn, "code_head", head)
+            db.set_meta(conn, "started_at", str(__import__("time").time()))
             collector = Collector(
                 settings,
                 conn,

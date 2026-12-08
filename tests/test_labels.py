@@ -28,11 +28,12 @@ class TestSimulateEntry(unittest.TestCase):
         self.assertEqual(res.label, "dead")
         self.assertEqual(res.exit_ts, 4000.0)
 
-    def test_entry_price_is_last_known_at_decision(self):
-        # prix d'entrée = dernier prix connu à t_decision (l'achat a lieu 40 s plus tard)
+    def test_entry_price_is_first_at_or_after_t_entry(self):
+        # RÉGRESSION 08/12 (avis externe) : l'achat a lieu à t_entry = t_decision+40 s ->
+        # prix d'entrée = PREMIER prix connu à/après t_entry (1.05), PAS le prix à t_decision (1.0)
         prices = [(1000.0, 1.0), (1040.0, 1.05), (1100.0, 2.5)]
         res = labels.simulate_entry(prices, 1000.0, **PARAMS)
-        self.assertEqual(res.entry_price_usd, 1.0)
+        self.assertEqual(res.entry_price_usd, 1.05)
         self.assertEqual(res.label, "gem")
 
     def test_entry_price_fallback_after_decision_when_no_prior_price(self):

@@ -1092,6 +1092,17 @@ class Collector:
             self.rpc, mints,
             on_error=lambda exc: self.journal.append({"type": "rpc_batch_error", "error": str(exc), "ts": ts}),
         )
+        # process_coin en thread (semaphore 4) : le backfill de décision (~200 getTransaction
+        # avec pacing) ne doit PAS geler la boucle asyncio -> sinon cycles > 60 s = faux trous
+        sem = asyncio.Semaphore(4)
+
+        async def _one(mint, raw, df):
+            async with sem:
+                try:
+                    await asyncio.to_thread(self.process_coin, mint, ts, raw, dex_fallback=df)
+                except Exception as exc:  # un coin en erreur ne bloque pas les autres
+                    self.journal.append({"type": "poll_error", "mint": mint, "error": str(exc), "ts": ts})
+
         for mint in mints:
             if mint in failed:
                 continue  # erreur RPC : on ne conclut RIEN (pas de fausse migration, pas de traitement)
@@ -1105,10 +1116,7 @@ class Collector:
                     self.journal.append({"type": "migration_detected_no_curve", "mint": mint, "ts": ts})
             else:
                 self._no_curve.pop(mint, None)
-            try:
-                self.process_coin(mint, ts, raw, dex_fallback=mint in watch_set)
-            except Exception as exc:  # un coin en erreur ne bloque pas les autres
-                self.journal.append({"type": "poll_error", "mint": mint, "error": str(exc), "ts": ts})
+        await asyncio.gather(*[_one(m, curves.get(m), m in watch_set) for m in mints if m not in failed])
         try:
             self.poll_post_migration(ts)
         except Exception as exc:

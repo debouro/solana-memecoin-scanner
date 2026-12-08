@@ -26,16 +26,18 @@ def simulate_entry(prices, t_decision: float, *, delay_s: float, ticket_usd: flo
     """
     prices = sorted(prices)
     t_entry = t_decision + delay_s
-    # prix d'entrée : dernier prix connu à l'instant de la décision (l'achat a lieu
-    # delay_s plus tard, à un prix proche) ; sinon premier prix après t_entry
-    before = [p for p in prices if p[0] <= t_decision]
-    if before:
-        p0 = before[-1][1]
-    else:
-        entry = next((p for p in prices if p[0] >= t_entry), None)
-        if entry is None:
-            return None
+    # prix d'entrée RÉALISTE : l'achat a lieu à t_entry, pas à t_decision — on prend le
+    # PREMIER prix connu à/après t_entry (sinon dernier prix avant, repli).
+    # (avant : p0 = prix à t_decision -> labels optimistes, un coin déjà +30 % à l'entrée
+    # pouvait être étiqueté gem alors que l'achat réel était déjà perdant)
+    entry = next((p for p in prices if p[0] >= t_entry), None)
+    if entry is not None:
         p0 = entry[1]
+    else:
+        before = [p for p in prices if p[0] <= t_decision]
+        if not before:
+            return None
+        p0 = before[-1][1]
     if p0 <= 0:
         return None
     effective_price = p0 * (1.0 + slippage_pct / 100.0)

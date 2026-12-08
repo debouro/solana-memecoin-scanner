@@ -11,3 +11,6 @@ STOP
 
 # environnement local
 .venv/
+
+# logs de session : peuvent contenir des tokens -> JAMAIS commités
+docs/SESSIONS/

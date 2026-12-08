@@ -143,6 +143,10 @@ CREATE TABLE IF NOT EXISTS coin_sigs (
     first_seen_ts REAL NOT NULL,
     PRIMARY KEY (signature, mint)
 );
+CREATE INDEX IF NOT EXISTS idx_trades_mint_ts ON trades(mint, ts);
+CREATE INDEX IF NOT EXISTS idx_snapshots_mint_trigger ON snapshots(mint, trigger);
+CREATE INDEX IF NOT EXISTS idx_gaps_mint ON gaps(mint);
+CREATE INDEX IF NOT EXISTS idx_coin_sigs_mint_slot ON coin_sigs(mint, slot);
 """
 
 

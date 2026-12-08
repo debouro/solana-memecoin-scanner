@@ -32,6 +32,9 @@ class TestAnalyzePipeline(unittest.TestCase):
         db.insert_snapshot(self.conn, mint="MintA", ts=1000.0, trigger="mcap_12000",
                            mcap_usd=12000.0, price_usd=1.0, holders=None,
                            top10_weight=None, creator_share=None)
+        # prix à t_entry (t_decision+40 s = 1040) = 1.0, puis +150 % à 1100 -> gem
+        db.insert_post_migration_price(self.conn, mint="MintA", ts=1040.0, offset_label="+40s",
+                                        price_usd=1.0, liquidity_usd=None, volume_usd=None)
         db.insert_post_migration_price(self.conn, mint="MintA", ts=1100.0, offset_label="+60s",
                                         price_usd=2.5, liquidity_usd=None, volume_usd=None)
         # signaux calculés à t_decision=1000 : les trades doivent être AVANT (anti-fuite)
