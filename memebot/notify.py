@@ -21,5 +21,13 @@ def send_telegram_message(token: str, chat_id: int, text_html: str, buttons=None
     r = requests.post(
         f"https://api.telegram.org/bot{token}/sendMessage", json=payload, timeout=timeout
     )
+    if r.status_code == 400:
+        # 400 = HTML mal formé (champ non échappé) ou message > 4096 -> repli texte brut tronqué
+        payload2 = dict(payload)
+        payload2.pop("parse_mode", None)
+        payload2["text"] = text_html[:4000]
+        r = requests.post(
+            f"https://api.telegram.org/bot{token}/sendMessage", json=payload2, timeout=timeout
+        )
     r.raise_for_status()
     return r.json()

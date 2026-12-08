@@ -204,6 +204,10 @@ class Collector:
         self._trade_cycle = 0
         self._sig_errs = {}  # mint -> nb d'erreurs getSignatures consécutives (stop après 3)
         self._poll_errs = {}  # mint -> nb d'erreurs poll consécutives (stop après 20)
+        # process_coin tourne en threads (to_thread) : la connexion sqlite partagée n'est PAS
+        # sûre en concurrent (erreurs « cannot commit », « another row available » vues en live)
+        # -> on sérialise l'accès DB par un lock (la boucle asyncio reste non bloquée)
+        self._db_lock = __import__("threading").Lock()
         self._cycle = 0
         self._curve_cycle = 0
         self._no_curve: dict = {}
@@ -1104,7 +1108,10 @@ class Collector:
         async def _one(mint, raw, df):
             async with sem:
                 try:
-                    await asyncio.to_thread(self.process_coin, mint, ts, raw, dex_fallback=df)
+                    def _locked():
+                        with self._db_lock:
+                            self.process_coin(mint, ts, raw, dex_fallback=df)
+                    await asyncio.to_thread(_locked)
                 except Exception as exc:  # un coin en erreur ne bloque pas les autres
                     n = self._poll_errs.get(mint, 0) + 1
                     self._poll_errs[mint] = n
