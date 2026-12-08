@@ -1274,6 +1274,10 @@ class Collector:
             # on prend les 25 plus anciennes (lancement) + les 25 plus récentes (poussée vers 12k$)
             targets = list(dict.fromkeys(new_sigs[-self.DECISION_TX_BUDGET:] + new_sigs[: self.DECISION_TX_BUDGET]))
         inserted = self._ingest_sigs(mint, creator, targets, ts, len(targets), prefer="helius")
+        # synthèse journalisée : localise les pertes (targets vs inserted vs erreurs)
+        self.journal.append({"type": "backfill_decision", "mint": mint, "logs_cov": int(logs_cov),
+                             "sigs_total": len(sigs_meta), "targets": len(targets),
+                             "inserted": inserted, "ts": ts})
         if sigs and not logs_cov:
             db.set_meta(self.conn, f"tsig_{mint}", sigs[-1])  # le backfill périodique continue d'ici
             if complete:
