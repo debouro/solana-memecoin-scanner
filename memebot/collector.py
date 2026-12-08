@@ -203,6 +203,7 @@ class Collector:
             self.gap_detector.seed(last_activity)
         self._trade_cycle = 0
         self._sig_errs = {}  # mint -> nb d'erreurs getSignatures consécutives (stop après 3)
+        self._poll_errs = {}  # mint -> nb d'erreurs poll consécutives (stop après 20)
         self._cycle = 0
         self._curve_cycle = 0
         self._no_curve: dict = {}
@@ -1039,6 +1040,9 @@ class Collector:
             "ORDER BY created_at",
             (decision_label, ts - 1800),
         ).fetchall()
+        # coins blacklistés (20+ erreurs poll « bad parameter » : courbe invalide/inconnue)
+        tracked_rows = [r for r in tracked_rows
+                        if db.get_meta(self.conn, f"pollskip_{r[0]}") != "1"]
         tracked = [r[0] for r in tracked_rows]
         tracked_set = set(tracked)
         watch_only = [
@@ -1102,7 +1106,15 @@ class Collector:
                 try:
                     await asyncio.to_thread(self.process_coin, mint, ts, raw, dex_fallback=df)
                 except Exception as exc:  # un coin en erreur ne bloque pas les autres
-                    self.journal.append({"type": "poll_error", "mint": mint, "error": str(exc), "ts": ts})
+                    n = self._poll_errs.get(mint, 0) + 1
+                    self._poll_errs[mint] = n
+                    # anti-spam : on journalise la 1re erreur puis tous les 50 ; après 20 erreurs
+                    # "bad parameter" (courbe invalide, ex. entrée WS sans compte) on arrête de poller
+                    if n == 1 or n % 50 == 0:
+                        self.journal.append({"type": "poll_error", "mint": mint, "error": str(exc), "ts": ts})
+                    if n >= 20 and "bad parameter" in str(exc):
+                        db.set_meta(self.conn, f"pollskip_{mint}", "1")
+                        self.journal.append({"type": "poll_skip", "mint": mint, "error": str(exc), "ts": ts})
 
         for mint in mints:
             if mint in failed:
