@@ -22,6 +22,8 @@ def main(argv=None) -> None:
     sub.add_parser("bot", help="lancer le panneau Telegram")
     sub.add_parser("analyze", help="analyse hors ligne : étiquettes, signaux, verdict")
     sub.add_parser("daily-check", help="rapport de santé de la collecte")
+    p_doc = sub.add_parser("doctor", help="diagnostic RAPIDE (10 s) : flux logs, snapshots, erreurs, alertes récentes")
+    p_doc.add_argument("--db", default=None, help="chemin de la base (défaut: .env)")
     sub.add_parser("classify", help="reclasse le type de courbe des coins non classés (batch RPC, lecture seule)")
     sub.add_parser("validate", help="valide la cohérence de la base collectée (lecture seule, avant analyze)")
     sub.add_parser("profile", help="profil des gems : compare les features à t0 entre gems et dead (après analyze)")
@@ -216,6 +218,47 @@ def main(argv=None) -> None:
 
         conn = db.connect(args.db or settings.database_path)
         print(format_report(daily_check(conn, settings.journal_dir, args.db or settings.database_path)))
+    elif args.cmd == "doctor":
+        # Diagnostic rapide (~10 s) : ne lit que les 10 dernières minutes de journal + compteurs DB
+        import time as _time
+        from . import db
+        from .journal import Journal
+
+        conn = db.connect(args.db or settings.database_path)
+        now = _time.time()
+        dec_label = f"mcap_{int(settings.mcap_thresholds_usd[0])}"
+        snaps_10m = conn.execute("SELECT COUNT(*) FROM snapshots WHERE ts > ?", (now - 600,)).fetchone()[0]
+        dec_60m = conn.execute("SELECT COUNT(*) FROM snapshots WHERE trigger=? AND ts > ?",
+                               (dec_label, now - 3600)).fetchone()[0]
+        gaps_10m = conn.execute("SELECT COUNT(*) FROM gaps WHERE end_ts > ?", (now - 600,)).fetchone()[0]
+        coins_10m = conn.execute("SELECT COUNT(*) FROM coins WHERE created_at > ?", (now - 600,)).fetchone()[0]
+        errs = {"poll_error": 0, "trade_loop_error": 0, "alert_error": 0, "ws_error": 0, "logs_ws_down": 0}
+        alerts_10m = 0
+        last_ws_age = None
+        for ev in Journal(settings.journal_dir).iter_events():
+            ts = ev.get("ts") or 0
+            if ts < now - 600:
+                continue
+            t = ev.get("type")
+            if t in errs:
+                errs[t] += 1
+            elif t == "alert_sent":
+                alerts_10m += 1
+            elif t == "logs_ws_connected":
+                last_ws_age = now - ts
+
+        def mark(ok, msg):
+            print(("✅ " if ok else "❌ ") + msg)
+
+        print(f"--- doctor à {_time.strftime('%H:%M:%S', _time.localtime(now))} (fenêtre 10 min) ---")
+        mark(coins_10m > 0, f"nouveaux coins: {coins_10m}")
+        mark(snaps_10m > 0, f"snapshots: {snaps_10m}")
+        mark(last_ws_age is not None and last_ws_age < 120, f"logs WS connectée il y a {last_ws_age and int(last_ws_age)} s" if last_ws_age is not None else "logs WS jamais connectée")
+        mark(errs["logs_ws_down"] == 0, f"logs_ws_down: {errs['logs_ws_down']}")
+        mark(errs["poll_error"] < 5, f"poll_error: {errs['poll_error']}")
+        mark(errs["trade_loop_error"] == 0, f"trade_loop_error: {errs['trade_loop_error']}")
+        mark(gaps_10m == 0, f"nouveaux trous: {gaps_10m}")
+        print(f"ℹ️ décisions 12k (60 min): {dec_60m} · alertes envoyées (10 min): {alerts_10m}")
     elif args.cmd == "validate":
         from . import db
         from .validate import format_report, validate_db
