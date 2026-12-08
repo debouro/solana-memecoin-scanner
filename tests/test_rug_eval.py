@@ -195,7 +195,7 @@ class TestCompositeRules(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_hybrid_composite_and_rug_restant(self):
-        # 3 coins : 2 rugs avec same_slot=3, 1 sain (hybrid = auth OR same_slot>=2 OR seen_before>=1)
+        # 3 coins : 2 rugs avec same_slot=3, 1 sain (hybrid = auth OR same_slot>=2 ; seen_before OFF)
         coins = [("RUG1", 1, {"same_slot_as_dev": 3}), ("RUG2", 1, {"same_slot_as_dev": 4}),
                  ("OK1", 0, {})]
         for mint, rug, sig in coins:

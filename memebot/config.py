@@ -181,8 +181,9 @@ class Settings:
     # sains avec les logs complets) -> remplacé par launch_block_share, à calibrer sur collecte 3
     rug_hybrid_launch_burst_min: int = _env_int("RUG_HYBRID_LAUNCH_BURST_MIN", 9999)
     rug_hybrid_launch_block_share_min: float = _env_float("RUG_HYBRID_LAUNCH_BLOCK_SHARE_MIN", 9999.0)
-    # seen_before x1 = trop bruyant en live (faux flag sur un banger 08/12) -> x2 par défaut
-    rug_hybrid_seen_before_min: int = _env_int("RUG_HYBRID_SEEN_BEFORE_MIN", 2)
+    # seen_before OFF en hybrid : 2 faux flags live sur des bangers (x1 puis x5, 08/12).
+    # Reste mesuré dans eval-rugs (règles >=1 / >=2) pour arbitrer à J+3-5 sur données complètes.
+    rug_hybrid_seen_before_min: int = _env_int("RUG_HYBRID_SEEN_BEFORE_MIN", 9999)
     rug_hybrid_fresh_max: float = _env_float("RUG_HYBRID_FRESH_MAX", 2.0)  # 2.0 = off (lift 0,83)
     rug_hybrid_time_to_thr_max_s: float = _env_float("RUG_HYBRID_TIME_TO_THR_MAX_S", -1.0)  # off (IC 0,89-1,42)
     # Mode de décision rug à 12k$ : "own" = nos règles is_rug ; "rugcheck" = verdict RugCheck

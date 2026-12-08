@@ -67,9 +67,9 @@ RULES = [
 # Règles composites (évaluées à part, après les règles unitaires).
 # "hybrid" = ce que fait le mode hybrid live (calibré eval 07/12) :
 # auth OU same_slot>=2 OU launch_burst>=5 OU seen_before>=1 (fresh OFF : lift 0,83 anti-prédictif)
+# seen_before retiré du verdict live (2 faux positifs 08/12) mais évalué à part (règles >=1/>=2)
 _HYBRID = lambda f: (f.get("mint_auth_active") or f.get("freeze_auth_active")
-                     or (f.get("same_slot_as_dev") is not None and f["same_slot_as_dev"] >= 2)
-                     or (f.get("seen_before_count") is not None and f["seen_before_count"] >= 2))
+                     or (f.get("same_slot_as_dev") is not None and f["same_slot_as_dev"] >= 2))
 COMPOSITE_RULES = [
     ("hybrid", _HYBRID),
     ("hybrid+fresh15%", lambda f: (_HYBRID(f)
