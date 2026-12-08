@@ -69,7 +69,7 @@ class LogsSubscriber:
     """Gère 1 connexion WS + les subscriptions logs par coin. `on_sig(mint, sig, slot, err, ts)`
     est appelé pour chaque transaction reçue (à brancher sur db.insert_coin_sig)."""
 
-    def __init__(self, ws_url, on_sig, max_subs=200, journal=None, connect=None, program_id=None,
+    def __init__(self, ws_url, on_sig, max_subs=500, journal=None, connect=None, program_id=None,
                  backoff0=5.0):
         self.ws_url = ws_url
         self.on_sig = on_sig

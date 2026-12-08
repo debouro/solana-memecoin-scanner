@@ -1116,7 +1116,11 @@ class Collector:
                     self.journal.append({"type": "migration_detected_no_curve", "mint": mint, "ts": ts})
             else:
                 self._no_curve.pop(mint, None)
-        await asyncio.gather(*[_one(m, curves.get(m), m in watch_set) for m in mints if m not in failed])
+        # NON awaité : tâches de fond bornées par le semaphore -> le cycle de polling reste
+        # court même quand un backfill de décision (~200 getTransaction) tourne en parallèle
+        for m in mints:
+            if m not in failed:
+                asyncio.create_task(_one(m, curves.get(m), m in watch_set))
         try:
             self.poll_post_migration(ts)
         except Exception as exc:
