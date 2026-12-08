@@ -45,3 +45,20 @@ class TestComputeVerdict(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestVerdictLiftCI(unittest.TestCase):
+    def test_lift_ci_in_details_and_gate(self):
+        # signal parfait sur 20 coins (10 gems) : lift ponctuel élevé mais petit échantillon
+        # -> le verdict doit exposer lift_ci et ne confirmer que si borne basse > 1
+        from memebot.verdict import compute_verdict, Verdict
+        labels = {f"m{i}": {"label": "gem" if i % 2 == 0 else "dead", "pnl_pct": 1.0 if i % 2 == 0 else -0.5}
+                  for i in range(20)}
+        signals = {f"m{i}": {"sig": 10.0 if i % 2 == 0 else 0.0} for i in range(20)}
+        res = compute_verdict(labels, signals, min_coins=10, min_winners=5, min_alerts=5, lift_min=2.0)
+        self.assertIn("lift_ci", res.details)
+        self.assertEqual(len(res.details["lift_ci"]), 2)
+        self.assertLessEqual(res.details["lift_ci"][0], res.best_lift)
+        # avec 20 coins le CI inclut souvent <= 1 -> pas confirmé malgré lift 2
+        if res.details["lift_ci"][0] <= 1.0:
+            self.assertEqual(res.verdict, Verdict.NOT_CONFIRMED)

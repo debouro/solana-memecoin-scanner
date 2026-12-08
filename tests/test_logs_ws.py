@@ -76,7 +76,7 @@ class TestPureHelpers(unittest.TestCase):
     def test_parse_notification(self):
         sub2mint = {7: "MINT_A"}
         got = parse_notification(json.loads(notif(7, "sig1", slot=42)), sub2mint)
-        self.assertEqual(got, ("MINT_A", "sig1", 42, None))
+        self.assertEqual(got[:4], ("MINT_A", "sig1", 42, None))
         self.assertIsNone(parse_notification(json.loads(notif(99, "sigX")), sub2mint))
         self.assertIsNone(parse_notification({"method": "other"}, sub2mint))
 
@@ -91,7 +91,7 @@ class TestLogsSubscriberRun(unittest.TestCase):
             json.dumps({"jsonrpc": "2.0", "id": 1, "result": 555}),  # confirmation sub
             notif(555, "sigABC", slot=10),
         ])
-        sub = LogsSubscriber("wss://x", lambda m, s, sl, e, ts: received.append((m, s, sl)),
+        sub = LogsSubscriber("wss://x", lambda m, s, sl, e, ts, logs: received.append((m, s, sl)),
                              connect=FakeConnect(ws))
         sub.sync([("MINT_A", "pdaA")])
 
@@ -161,7 +161,7 @@ class TestCollectorIntegration(unittest.TestCase):
         from memebot.sources.logs_ws import LogsSubscriber
         col._curve_pda = lambda m: "pda-" + m
         received = []
-        col.logs_ws = LogsSubscriber("wss://fake", lambda m, s, sl, e, ts: (
+        col.logs_ws = LogsSubscriber("wss://fake", lambda m, s, sl, e, ts, logs: (
             db.insert_coin_sig(conn, signature=s, mint=m, slot=sl, ts=ts), received.append((m, s))),
             max_subs=5)
         col.logs_ws.connected = True
@@ -249,3 +249,39 @@ class TestBackfillPreSubscriptionGap(unittest.TestCase):
         sigs_total = conn.execute("SELECT value FROM signals WHERE mint='COV3' AND name='sigs_total'").fetchone()
         self.assertEqual(sigs_total[0], 5.0)     # 2 anciennes + 3 logs
         self.assertEqual(sorted(col.rpc.tx_calls), ["cs0", "cs1", "cs2", "old0", "old1"])
+
+
+def _trade_event_log(mint_b58: str, trader_b58: str, is_buy: bool, sol_raw: int, tok_raw: int) -> str:
+    import base64
+    from memebot.txparse import TRADE_EVENT_DISCRIMINATOR, b58decode
+    data = TRADE_EVENT_DISCRIMINATOR + b"\x00" * 64 + b58decode(mint_b58) + b58decode(trader_b58)
+    data += bytes([1 if is_buy else 0]) + sol_raw.to_bytes(8, "little") + tok_raw.to_bytes(8, "little")
+    return "Program data: " + base64.b64encode(data).decode()
+
+
+class TestTradeEventFromLogs(unittest.TestCase):
+    def test_trade_event_log_inserts_trade_without_gettransaction(self):
+        from memebot import txparse
+        # construit un faux event pour un mint connu
+        col, conn, journal, received = TestCollectorIntegration()._collector_with_logs()
+        mint = "So11111111111111111111111111111111111111112"
+        trader = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        db.insert_coin(conn, mint, "C", "C", "creatorX", 100.0, curve_type="standard")
+        log = _trade_event_log(mint, trader, True, 2_000_000_000, 500_000_000)  # 2 SOL, 500 tokens
+        ev = txparse.parse_trade_event_log(log, expected_mint=mint)
+        self.assertIsNotNone(ev)
+        self.assertEqual(ev["side"], "buy")
+        self.assertAlmostEqual(ev["sol_amount"], 2.0)
+        self.assertAlmostEqual(ev["token_amount"], 500.0)
+        self.assertEqual(ev["trader"], trader)
+        # via le callback collector : trade inséré directement, 0 getTransaction
+        col.rpc.txs = {}
+        col._on_log_sig(mint, "sigEV1", 10, None, 200.0, logs=[log])
+        row = conn.execute("SELECT side, sol_amount, token_amount, trader FROM trades WHERE signature='sigEV1'").fetchone()
+        self.assertEqual(row[0], "buy")
+        self.assertAlmostEqual(row[1], 2.0)
+        self.assertAlmostEqual(row[2], 500.0)
+        self.assertEqual(row[3], trader)
+        self.assertEqual(col.rpc.tx_calls, [])  # aucun getTransaction
+        # et la sig n'est plus "non traitée"
+        self.assertEqual(db.get_unprocessed_coin_sigs(conn, mint), [])

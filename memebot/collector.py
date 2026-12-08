@@ -1317,14 +1317,28 @@ class Collector:
             same = len({t for sl, t, ic in with_slot if sl == dev_slot and not ic})
             db.insert_signal(self.conn, mint, ts, "same_slot_as_dev", float(same))
 
-    def _on_log_sig(self, mint, signature, slot, err, ts) -> None:
+    def _on_log_sig(self, mint, signature, slot, err, ts, logs=None) -> None:
         """Réception d'une signature via les logs WS du programme (collecte 3, 0 crédit) :
-        on stocke la signature (table coin_sigs) et on marque le coin couvert par les logs."""
+        - on stocke la signature (coin_sigs) et on marque le coin couvert ;
+        - si un log contient le TradeEvent Anchor (Program data: e445a52e...) -> on insère
+          le trade AVEC ses montants exacts, 0 getTransaction (la sig est alors "traitée")."""
         if err:
             return  # transaction en erreur : ignorée (comme recent_signatures)
         db.insert_coin_sig(self.conn, signature=signature, mint=mint, slot=slot, ts=ts)
         if db.get_meta(self.conn, f"logs_cov_{mint}") != "1":
             db.set_meta(self.conn, f"logs_cov_{mint}", "1")
+        from . import txparse
+        for line in logs or []:
+            ev = txparse.parse_trade_event_log(line, expected_mint=mint)
+            if ev is None:
+                continue
+            crow = self.conn.execute("SELECT creator FROM coins WHERE mint=?", (mint,)).fetchone()
+            creator = crow[0] if crow else None
+            db.insert_trade(self.conn, signature=signature, mint=mint, ts=ts,
+                            side=ev["side"], sol_amount=ev["sol_amount"],
+                            token_amount=ev["token_amount"], trader=ev["trader"],
+                            is_creator=int(ev["trader"] == creator) if creator else 0)
+            break  # un TradeEvent par tx
 
     def _ingest_sigs(self, mint, creator, sigs, ts, budget, prefer="helius") -> int:
         """Télécharge et insère les trades des signatures `sigs` (max `budget` getTransaction).

@@ -9,6 +9,37 @@ import struct
 PUMPFUN_PROGRAM_ID = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
 BUY_DISCRIMINATOR = bytes([102, 6, 61, 18, 1, 218, 235, 234])
 SELL_DISCRIMINATOR = bytes([51, 230, 133, 164, 1, 127, 131, 173])
+# Event Anchor émis en CPI interne par le programme pump.fun ("TradeEvent") :
+# présent dans les logs WS (Program data: ...) -> montants EXACTS sans getTransaction
+TRADE_EVENT_DISCRIMINATOR = bytes.fromhex("e445a52e51cb9a1d")
+
+
+def parse_trade_event_log(log_line: str, expected_mint: str = None):
+    """Ligne 'Program data: <base64>' des logs -> TradeEvent pump.fun.
+    Layout: disc(8) + signature(64) + mint(32) + trader(32) + is_buy(1)
+            + sol_amount(u64 lamports) + token_amount(u64 raw).
+    Retourne None si ce n'est pas un TradeEvent (ou si le mint ne correspond pas)."""
+    import base64
+
+    prefix = "Program data: "
+    if not log_line.startswith(prefix):
+        return None
+    try:
+        data = base64.b64decode(log_line[len(prefix):].strip())
+    except Exception:
+        return None
+    if len(data) < 153 or data[:8] != TRADE_EVENT_DISCRIMINATOR:
+        return None
+    off = 8 + 64  # disc + signature
+    mint = b58encode(data[off:off + 32]); off += 32
+    trader = b58encode(data[off:off + 32]); off += 32
+    is_buy = data[off] != 0; off += 1
+    sol_amount = struct.unpack_from("<Q", data, off)[0] / LAMPORTS_PER_SOL; off += 8
+    token_amount = struct.unpack_from("<Q", data, off)[0] / RAW_PER_TOKEN
+    if expected_mint and mint != expected_mint:
+        return None  # garde-fou : layout inattendu -> on ignore (fallback getTransaction)
+    return {"mint": mint, "trader": trader, "side": "buy" if is_buy else "sell",
+            "sol_amount": sol_amount, "token_amount": token_amount}
 LAMPORTS_PER_SOL = 1_000_000_000
 RAW_PER_TOKEN = 1_000_000
 

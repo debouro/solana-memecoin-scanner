@@ -50,7 +50,7 @@ def compute_sub_diff(current: dict, desired: list) -> tuple:
 
 
 def parse_notification(data: dict, sub2mint: dict) -> tuple | None:
-    """Notification logsNotification -> (mint, signature, slot, err) ou None si sans intérêt."""
+    """Notification logsNotification -> (mint, signature, slot, err, logs) ou None si sans intérêt."""
     if data.get("method") != "logsNotification":
         return None
     params = data.get("params") or {}
@@ -62,7 +62,7 @@ def parse_notification(data: dict, sub2mint: dict) -> tuple | None:
     sig = value.get("signature")
     if not sig:
         return None
-    return mint, sig, value.get("slot"), value.get("err")
+    return mint, sig, value.get("slot"), value.get("err"), value.get("logs") or []
 
 
 class LogsSubscriber:
@@ -136,9 +136,9 @@ class LogsSubscriber:
                 continue
             parsed = parse_notification(data, self.sub2mint)
             if parsed is not None:
-                mint, sig, slot, err = parsed
+                mint, sig, slot, err, logs = parsed
                 try:
-                    self.on_sig(mint, sig, slot, err, time.time())
+                    self.on_sig(mint, sig, slot, err, time.time(), logs)
                 except Exception as exc:
                     self._log("logs_ws_cb_error", mint=mint, error=str(exc)[:200])
 
