@@ -742,9 +742,9 @@ class Collector:
             eff.rug_fees_min_sol = 0.0
             eff.rug_bundle_max = -1
             eff.rug_time_to_thr_max_s = -1.0
-            eff.rug_same_slot_min = getattr(self.s, "rug_hybrid_same_slot_min", 2)
-            eff.rug_launch_burst_min = getattr(self.s, "rug_hybrid_launch_burst_min", 9999)
-            eff.rug_launch_block_share_min = getattr(self.s, "rug_hybrid_launch_block_share_min", 9999.0)
+            eff.rug_same_slot_min = getattr(self.s, "rug_hybrid_same_slot_min", -1)
+            eff.rug_launch_burst_min = getattr(self.s, "rug_hybrid_launch_burst_min", -1)
+            eff.rug_launch_block_share_min = getattr(self.s, "rug_hybrid_launch_block_share_min", -1.0)
             eff.rug_seen_before_min = getattr(self.s, "rug_hybrid_seen_before_min", 1)
             eff.rug_fresh_holdings_max = getattr(self.s, "rug_hybrid_fresh_max", 2.0)
 

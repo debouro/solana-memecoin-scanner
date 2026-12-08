@@ -195,24 +195,23 @@ class TestCompositeRules(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_hybrid_composite_and_rug_restant(self):
-        # 3 coins : 2 rugs avec same_slot=3, 1 sain (hybrid = auth OR same_slot>=2 ; seen_before OFF)
-        coins = [("RUG1", 1, {"same_slot_as_dev": 3}), ("RUG2", 1, {"same_slot_as_dev": 4}),
-                 ("OK1", 0, {})]
-        for mint, rug, sig in coins:
+        # hybrid live = auth seule (same_slot/launch/seen_before off, cassés par l'échelle des logs)
+        # 2 rugs avec auth active, 1 sain avec auth révoquée
+        coins = [("RUG1", 1, "PUBKEY1"), ("RUG2", 1, "PUBKEY2"), ("OK1", 0, "")]
+        for mint, rug, auth in coins:
             db.insert_coin(self.conn, mint, "N", "S", "CR", 100.0, curve_type="standard")
             db.insert_snapshot(self.conn, mint=mint, ts=1000.0, trigger="mcap_12000",
                                mcap_usd=12000.0, price_usd=1.0, holders=10,
                                top10_weight=0.1, creator_share=0.05,
-                               mint_auth="", freeze_auth="")
-            for k, v in sig.items():
-                db.insert_signal(self.conn, mint, 1000.0, k, float(v))
+                               mint_auth=auth, freeze_auth="")
             db.insert_post_migration_price(self.conn, mint=mint, ts=1100.0, offset_label="+100s",
                                             price_usd=0.2 if rug else 2.0, liquidity_usd=None, volume_usd=None)
         rug_eval.compute_ground_truth(self.conn)
         report = rug_eval.eval_rules(self.conn)
         for name in ("hybrid", "hybrid+fresh15%", "hybrid+rugcheck>=50",
                      "same_slot>=2 seul", "launch_block_share>=50% seul",
-                     "launch_block_share>=30%", "launch_block_share>=70%"):
+                     "launch_block_share>=30%", "launch_block_share>=70%",
+                     "same_slot_share>=50%", "same_slot_share>=70%"):
             self.assertIn(name, report["rules"])
         hyb = report["rules"]["hybrid"]
         self.assertEqual((hyb["tp"], hyb["fp"]), (2, 0))  # les 2 rugs flaggés, le sain non

@@ -19,6 +19,16 @@ class TestRugHybridRules(unittest.TestCase):
         self.assertTrue(r)
         self.assertTrue(any("time_to_thr" in w for w in why))
 
+    def test_sentinel_minus1_off_never_fires(self):
+        # RÉGRESSION bug live 08/12 : "off"=9999 faisait quand même tirer la règle car les
+        # compteurs dépassent 9999 avec les logs complets (launch_burst x11631 flaggé).
+        # -1 = off, ne tire JAMAIS, même avec un compteur énorme.
+        self.assertFalse(rug.is_rug(same_slot_as_dev=99999, s=_S(rug_same_slot_min=-1))[0])
+        self.assertFalse(rug.is_rug(launch_burst=99999, s=_S(rug_launch_burst_min=-1))[0])
+        self.assertFalse(rug.is_rug(launch_block_share=5.0, s=_S(rug_launch_block_share_min=-1.0))[0])
+        # et 9999 "off" est dangereux (documente le bug) :
+        self.assertTrue(rug.is_rug(launch_burst=99999, s=_S(rug_launch_burst_min=9999))[0])
+
 
 def _S(**kw):
     from types import SimpleNamespace

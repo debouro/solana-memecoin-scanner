@@ -52,15 +52,19 @@ def is_rug(*, creator_share=None, top10_weight=None, fees_paid_sol=None,
     bmax = g("rug_bundle_max", 0)
     if bmax >= 0 and bundle_buys and bundle_buys > bmax:  # bmax < 0 = règle désactivée
         reasons.append(f"bundle x{bundle_buys}")
-    if same_slot_as_dev is not None and same_slot_as_dev >= g("rug_same_slot_min", 9999):
+    # Règles à seuil >= : -1 = OFF (PAS 9999 : avec les logs complets les compteurs dépassent
+    # 9999 -> bug live 08/12 : launch_burst x11631 flaggé avec "off"=9999)
+    smin = g("rug_same_slot_min", -1)
+    if smin >= 0 and same_slot_as_dev is not None and same_slot_as_dev >= smin:
         reasons.append(f"same_slot_as_dev x{same_slot_as_dev}")
     if time_to_thr_s is not None and 0 <= time_to_thr_s <= g("rug_time_to_thr_max_s", -1.0):
         reasons.append(f"time_to_thr={time_to_thr_s:.0f}s")
-    # launch_burst ABSOLU : calibré sur backfill partiel (max ~25) -> invalide avec les logs
-    # complets (burst 67-110 sur coins sains) : OFF par défaut. Utiliser launch_block_share.
-    if launch_burst is not None and launch_burst >= g("rug_launch_burst_min", 9999):
+    # launch_burst ABSOLU : invalide avec les logs complets (burst 67-12455 sur coins sains)
+    lmin = g("rug_launch_burst_min", -1)
+    if lmin >= 0 and launch_burst is not None and launch_burst >= lmin:
         reasons.append(f"launch_burst x{launch_burst}")
-    if launch_block_share is not None and launch_block_share >= g("rug_launch_block_share_min", 9999):
+    shmin = g("rug_launch_block_share_min", -1.0)
+    if shmin >= 0 and launch_block_share is not None and launch_block_share >= shmin:
         reasons.append(f"launch_block_share={launch_block_share:.2f}")
     if pnl_pct is not None and pnl_pct < -0.9:
         reasons.append("pnl<-90%")

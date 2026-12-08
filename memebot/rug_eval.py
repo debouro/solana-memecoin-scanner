@@ -67,9 +67,9 @@ RULES = [
 # Règles composites (évaluées à part, après les règles unitaires).
 # "hybrid" = ce que fait le mode hybrid live (calibré eval 07/12) :
 # auth OU same_slot>=2 OU launch_burst>=5 OU seen_before>=1 (fresh OFF : lift 0,83 anti-prédictif)
-# seen_before retiré du verdict live (2 faux positifs 08/12) mais évalué à part (règles >=1/>=2)
-_HYBRID = lambda f: (f.get("mint_auth_active") or f.get("freeze_auth_active")
-                     or (f.get("same_slot_as_dev") is not None and f["same_slot_as_dev"] >= 2))
+# Verdict live hybrid actuel = auth seule (same_slot/launch_burst/seen_before cassés par
+# l'échelle des logs complets -> off en attendant le recalibrage J+3-5)
+_HYBRID = lambda f: bool(f.get("mint_auth_active") or f.get("freeze_auth_active"))
 COMPOSITE_RULES = [
     ("hybrid", _HYBRID),
     ("hybrid+fresh15%", lambda f: (_HYBRID(f)
@@ -79,6 +79,14 @@ COMPOSITE_RULES = [
     ("same_slot>=2 seul", lambda f: (f.get("same_slot_as_dev") is not None and f["same_slot_as_dev"] >= 2)),
     ("launch_block_share>=50% seul", lambda f: (f.get("launch_block_share") is not None
                                                  and f["launch_block_share"] >= 0.50)),
+    # version RELATIVE de same_slot (invariante d'échelle) : share des buyers du bloc de
+    # lancement qui sont dans le même slot que le dev
+    ("same_slot_share>=50%", lambda f: (
+        f.get("same_slot_as_dev") is not None and f.get("launch_block_buyers")
+        and f["launch_block_buyers"] > 0 and f["same_slot_as_dev"] / f["launch_block_buyers"] >= 0.50)),
+    ("same_slot_share>=70%", lambda f: (
+        f.get("same_slot_as_dev") is not None and f.get("launch_block_buyers")
+        and f["launch_block_buyers"] > 0 and f["same_slot_as_dev"] / f["launch_block_buyers"] >= 0.70)),
 ]
 
 
