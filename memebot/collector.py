@@ -202,6 +202,7 @@ class Collector:
             # sera détecté (et enregistré) au premier cycle, au lieu d'être invisible
             self.gap_detector.seed(last_activity)
         self._trade_cycle = 0
+        self._sig_errs = {}  # mint -> nb d'erreurs getSignatures consécutives (stop après 3)
         self._cycle = 0
         self._curve_cycle = 0
         self._no_curve: dict = {}
@@ -1450,9 +1451,15 @@ class Collector:
             if logs_path:
                 sigs = db.get_unprocessed_coin_sigs(self.conn, mint, limit=self.TRADE_SIG_LIMIT)
             else:
+                if db.get_meta(self.conn, f"tsigskip_{mint}"):
+                    continue  # 3 erreurs consécutives -> on arrête de réessayer ce coin
                 try:
                     sigs = self.rpc.recent_signatures(mint, limit=self.TRADE_SIG_LIMIT)
                 except Exception as exc:
+                    n = self._sig_errs.get(mint, 0) + 1
+                    self._sig_errs[mint] = n
+                    if n >= 3:
+                        db.set_meta(self.conn, f"tsigskip_{mint}", "1")
                     self.journal.append({"type": "trade_poll_error", "mint": mint, "error": str(exc), "ts": ts})
                     continue
             total_sigs += len(sigs)
@@ -1478,6 +1485,12 @@ class Collector:
             try:
                 older = self.rpc.recent_signatures(mint, limit=self.TRADE_SIG_LIMIT, until=cursor)
             except Exception as exc:
+                # "bad parameter" sur until -> le curseur ne doit JAMAIS bloquer en boucle :
+                # après 3 erreurs on abandonne la marche arrière pour ce coin
+                n = self._sig_errs.get(mint, 0) + 1
+                self._sig_errs[mint] = n
+                if n >= 3:
+                    db.set_meta(self.conn, f"tsigdone_{mint}", "1")
                 self.journal.append({"type": "trade_poll_error", "mint": mint, "until": cursor,
                                      "error": str(exc), "ts": ts})
                 continue
