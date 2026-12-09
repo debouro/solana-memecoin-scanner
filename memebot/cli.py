@@ -258,7 +258,12 @@ def main(argv=None) -> None:
         print(f"--- doctor à {_time.strftime('%H:%M:%S', _time.localtime(now))} (fenêtre 10 min) ---")
         mark(coins_10m > 0, f"nouveaux coins: {coins_10m}")
         mark(snaps_10m > 0, f"snapshots: {snaps_10m}")
-        mark(last_ws_age is not None and last_ws_age < 600, f"logs WS connectée il y a {last_ws_age and int(last_ws_age)} s" if last_ws_age is not None else "logs WS jamais connectée")
+        if last_ws_age is not None:
+            mark(last_ws_age < 600, f"logs WS reconnectée il y a {int(last_ws_age)} s")
+        else:
+            # pas de (re)connexion dans la fenêtre : OK si aucune déconnexion et heartbeat frais
+            mark(errs["logs_ws_down"] == 0 and last_alive is not None and now - last_alive < 180,
+                 "logs WS (connexion persistante, 0 down)" if errs["logs_ws_down"] == 0 else "logs WS down")
         mark(errs["logs_ws_down"] == 0, f"logs_ws_down: {errs['logs_ws_down']}")
         mark(errs["poll_error"] < 5, f"poll_error: {errs['poll_error']}")
         mark(errs["trade_loop_error"] == 0, f"trade_loop_error: {errs['trade_loop_error']}")
