@@ -152,14 +152,21 @@ def format_alert(mint: str, info: dict, *, status: str):
         rc_mark, rc_detail = "—", "—"
     else:
         rc_mark = "✅" if rc_score < 30 else ("⚠️" if rc_score < 60 else "❌")
-        rc_detail = f"score {rc_score} (0=sûr, 100+=rug)"
+        rc_detail = f"score {rc_score:g}"
         try:
             import json as _json
             risks = _json.loads(info.get("rugcheck_risks") or "[]")
         except Exception:
             risks = []
         if risks:
-            rc_detail += " · " + "; ".join(risks[:2])
+            # chaque risque peut être un dict -> on prend son name, ET on échappe (sinon 400 Telegram)
+            parts = []
+            for rk in risks[:2]:
+                if isinstance(rk, dict):
+                    parts.append(html.escape(str(rk.get("name", "?"))))
+                else:
+                    parts.append(html.escape(str(rk)))
+            rc_detail += " · " + "; ".join(parts)
 
     lines = [
         f"<b>{html.escape(str(title))}</b> · {when}",
