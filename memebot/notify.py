@@ -18,6 +18,12 @@ def send_telegram_message(token: str, chat_id: int, text_html: str, buttons=None
         payload["reply_markup"] = {
             "inline_keyboard": [[{"text": label, "url": url} for label, url in row] for row in buttons]
         }
+    # Telegram refuse > 4096 caractères (400) -> on tronque PROPREMENT avant l'envoi,
+    # à la limite d'une ligne, pour ne pas couper la carte en plein milieu
+    if len(text_html) > 4000:
+        cut = text_html.rfind("\n", 0, 3900)
+        text_html = text_html[: cut if cut > 2000 else 3900] + "\n… (fiche tronquée)"
+        payload["text"] = text_html
     r = requests.post(
         f"https://api.telegram.org/bot{token}/sendMessage", json=payload, timeout=timeout
     )
