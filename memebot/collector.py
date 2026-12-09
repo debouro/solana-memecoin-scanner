@@ -1676,7 +1676,12 @@ class Collector:
     async def _poll_loop(self) -> None:
         while not self._stop.exists():
             t0 = time.time()
-            await self.poll_active(time.time())
+            try:
+                await self.poll_active(time.time())
+            except Exception as exc:
+                # JAMAIS laisser la boucle mourir silencieusement (vu en live 09/12 : poll loop
+                # morte 1 h sans aucun symptôme hormis l'absence de snapshots)
+                self.journal.append({"type": "poll_loop_error", "error": str(exc), "ts": time.time()})
             dt = time.time() - t0
             if dt > 90:  # watchdog : un cycle qui bloque > 90 s doit être visible
                 self.journal.append({"type": "poll_slow", "duration_s": round(dt, 1), "ts": time.time()})
