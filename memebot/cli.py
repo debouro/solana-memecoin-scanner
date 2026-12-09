@@ -232,14 +232,19 @@ def main(argv=None) -> None:
                                (dec_label, now - 3600)).fetchone()[0]
         gaps_10m = conn.execute("SELECT COUNT(*) FROM gaps WHERE end_ts > ?", (now - 600,)).fetchone()[0]
         coins_10m = conn.execute("SELECT COUNT(*) FROM coins WHERE created_at > ?", (now - 600,)).fetchone()[0]
-        errs = {"poll_error": 0, "trade_loop_error": 0, "alert_error": 0, "ws_error": 0, "logs_ws_down": 0}
+        errs = {"poll_error": 0, "trade_loop_error": 0, "alert_error": 0, "ws_error": 0,
+                "logs_ws_down": 0, "poll_loop_error": 0}
         alerts_10m = 0
         last_ws_age = None
+        last_alive = None
         for ev in Journal(settings.journal_dir).iter_events():
+            t = ev.get("type")
             ts = ev.get("ts") or 0
+            if t == "alive":
+                last_alive = ts
+                continue
             if ts < now - 600:
                 continue
-            t = ev.get("type")
             if t in errs:
                 errs[t] += 1
             elif t == "alert_sent":
@@ -258,6 +263,8 @@ def main(argv=None) -> None:
         mark(errs["poll_error"] < 5, f"poll_error: {errs['poll_error']}")
         mark(errs["trade_loop_error"] == 0, f"trade_loop_error: {errs['trade_loop_error']}")
         mark(gaps_10m == 0, f"nouveaux trous: {gaps_10m}")
+        mark(last_alive is not None and now - last_alive < 180,
+             f"heartbeat alive il y a {int(now - last_alive) if last_alive else '?'} s" if last_alive else "pas de heartbeat (collecteur mort ?)")
         print(f"ℹ️ décisions 12k (60 min): {dec_60m} · alertes envoyées (10 min): {alerts_10m}")
     elif args.cmd == "validate":
         from . import db

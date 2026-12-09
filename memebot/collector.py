@@ -196,7 +196,15 @@ class Collector:
     def __init__(self, settings, conn, journal, pumpportal, rpc, dexscreener, coingecko, pumpfun_api=None):
         assert_paper_mode(settings)
         self.s = settings
-        self.conn = conn
+        # Connexion SQLite PAR THREAD (WAL le permet) : la connexion partagée entre threads
+        # causait des erreurs « cannot commit »/« another row available » en live 09/12.
+        # La propriété `conn` retourne la connexion du thread courant (créée à la demande).
+        import threading as _th
+        self._tls = _th.local()
+        self._db_path = conn.execute("PRAGMA database_list").fetchone()[2]
+        # :memory: (tests) -> une seule connexion partagée ; fichier -> connexion par thread
+        self._shared_conn = conn if (self._db_path in (":memory:", "") or "mode=memory" in self._db_path) else None
+        self._tls.conn = conn  # thread principal
         self.journal = journal
         self.pumpportal = pumpportal
         self.rpc = rpc
@@ -216,7 +224,6 @@ class Collector:
         # process_coin tourne en threads (to_thread) : la connexion sqlite partagée n'est PAS
         # sûre en concurrent (erreurs « cannot commit », « another row available » vues en live)
         # -> on sérialise l'accès DB par un lock (la boucle asyncio reste non bloquée)
-        self._db_lock = __import__("threading").Lock()
         self._cycle = 0
         self._curve_cycle = 0
         self._no_curve: dict = {}
@@ -1117,10 +1124,9 @@ class Collector:
         async def _one(mint, raw, df):
             async with sem:
                 try:
-                    def _locked():
-                        with self._db_lock:
-                            self.process_coin(mint, ts, raw, dex_fallback=df)
-                    await asyncio.to_thread(_locked)
+                    # connexion sqlite par thread (WAL) -> plus besoin de lock, process_coin
+                    # tourne en thread sans bloquer la boucle asyncio
+                    await asyncio.to_thread(self.process_coin, mint, ts, raw, dex_fallback=df)
                 except Exception as exc:  # un coin en erreur ne bloque pas les autres
                     n = self._poll_errs.get(mint, 0) + 1
                     self._poll_errs[mint] = n
@@ -1687,12 +1693,31 @@ class Collector:
                 self.journal.append({"type": "poll_slow", "duration_s": round(dt, 1), "ts": time.time()})
             await asyncio.sleep(self.s.poll_interval_s)
 
+    @property
+    def conn(self):
+        """Connexion SQLite du thread courant (WAL : multi-connexions sûres).
+        Base :memory: (tests) -> connexion partagée (une seule connexion possible)."""
+        if self._shared_conn is not None:
+            return self._shared_conn
+        c = getattr(self._tls, "conn", None)
+        if c is None:
+            c = db.connect(self._db_path)
+            self._tls.conn = c
+        return c
+
+    async def _alive_loop(self) -> None:
+        """Heartbeat : un event 'alive' toutes les 60 s -> doctor détecte toute boucle morte (< 3 min)."""
+        while not self._stop.exists():
+            await asyncio.sleep(60.0)
+            self.journal.append({"type": "alive", "ts": time.time()})
+
     async def run(self) -> None:
         tasks = [
             asyncio.create_task(self._ws_loop()),
             asyncio.create_task(self._ws_trade_loop()),
             asyncio.create_task(self._poll_loop()),
             asyncio.create_task(self._trades_loop()),
+            asyncio.create_task(self._alive_loop()),
         ]
         if self.pumpfun_api is not None and getattr(self.s, "new_token_backfill_enabled", True):
             tasks.append(asyncio.create_task(self._backfill_loop()))
