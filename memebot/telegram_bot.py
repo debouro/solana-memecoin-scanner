@@ -48,7 +48,11 @@ def build_application(settings, conn):
     app = Application.builder().token(settings.telegram_bot_token).build()
 
     def is_owner(update: Update) -> bool:
-        return auth.get_or_register_owner(conn, update.effective_chat.id)
+        ok = auth.get_or_register_owner(conn, update.effective_chat.id)
+        # enregistre aussi l'user id (pour les callbacks dans les groupes)
+        if update.effective_user is not None:
+            auth.get_or_register_owner_user(conn, update.effective_user.id)
+        return ok
 
     async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not is_owner(update):
@@ -104,17 +108,21 @@ def build_application(settings, conn):
 
     async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
-        if not auth.get_or_register_owner(conn, query.message.chat.id):
-            await query.answer("Accès restreint.")
-            return
         if query.data.startswith("rugtest:"):
             # Boutons du salon « rug test » : rugtest:<verdict>:<mint> — un clic = certitude à t0
+            # Autorisé par USER id (le clic vient du GROUPE, pas du chat privé de l'owner)
+            if not auth.get_or_register_owner_user(conn, query.from_user.id):
+                await query.answer("Accès restreint.")
+                return
             _, verdict, mint = query.data.split(":", 2)
-            db.insert_rug_label(conn, mint, query.message.chat.id, verdict, time.time())
+            db.insert_rug_label(conn, mint, query.from_user.id, verdict, time.time())
             await query.answer(f"✅ Label enregistré : {verdict}")
             await query.edit_message_text(
                 query.message.text + f"\n\n🏷️ <b>{'🚫 RUG' if verdict == 'rug' else '✅ PAS RUG'}</b> (confirmé)"
             )
+            return
+        if not auth.get_or_register_owner(conn, query.message.chat.id):
+            await query.answer("Accès restreint.")
             return
         await query.answer()
         screen = query.data.split(":", 1)[1]
