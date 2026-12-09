@@ -1124,11 +1124,11 @@ class Collector:
                 except Exception as exc:  # un coin en erreur ne bloque pas les autres
                     n = self._poll_errs.get(mint, 0) + 1
                     self._poll_errs[mint] = n
-                    # anti-spam : on journalise la 1re erreur puis tous les 50 ; après 20 erreurs
+                    # anti-spam : on journalise la 1re erreur puis tous les 50 ;  après 5 erreurs
                     # "bad parameter" (courbe invalide, ex. entrée WS sans compte) on arrête de poller
                     if n == 1 or n % 50 == 0:
                         self.journal.append({"type": "poll_error", "mint": mint, "error": str(exc), "ts": ts})
-                    if n >= 20 and "bad parameter" in str(exc):
+                    if n >= 5 and "bad parameter" in str(exc):
                         db.set_meta(self.conn, f"pollskip_{mint}", "1")
                         self.journal.append({"type": "poll_skip", "mint": mint, "error": str(exc), "ts": ts})
 
