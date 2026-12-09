@@ -32,7 +32,9 @@ def send_telegram_message(token: str, chat_id: int, text_html: str, buttons=None
         # on retire les balises et on unescape, tronqué à 4000 caractères
         import re as _re
         import html as _html
-        plain = _html.unescape(_re.sub(r"<[^>]+>", "", text_html))[:4000]
+        # ne strippe que les VRAIES balises (</?lettre...>) : un '<' isolé dans le texte ne doit
+        # pas être pris pour une balise et avaler les lignes suivantes (bug vu en live 09/12)
+        plain = _html.unescape(_re.sub(r"</?[a-zA-Z][^>]*>", "", text_html))[:4000]
         payload2 = dict(payload)
         payload2.pop("parse_mode", None)
         payload2["text"] = plain

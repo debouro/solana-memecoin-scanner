@@ -96,7 +96,7 @@ class TestFormatAlert(unittest.TestCase):
         self.assertIn("├ Holders ✅ 111", text)
         self.assertIn("└ Zone décision ✅ 15.2K $", text)
         self.assertIn("Auditor (info, avant migration)", text)
-        self.assertIn("Top 10 🚫 26,90 % (seuil < 25 %, hors règle)", text)
+        self.assertIn("Top 10 🚫 26,90 % (seuil &lt; 25 %, hors règle)", text)
         self.assertIn("n/a avant migration", text)
         self.assertIn("Aucun ordre passé par le bot", text)
         self.assertIn("pas un conseil financier", text)
@@ -122,7 +122,7 @@ class TestFormatAlert(unittest.TestCase):
     def test_auditor_fees_dust_rug(self):
         info = {"name": "X", "fees_paid_sol": 1.2, "dust_wallet_pct": 68.0}
         text, _ = format_alert("M", info, status="confirmé")
-        self.assertIn("├ Fees ❌ 1.20 SOL (rug si < 2 SOL)", text)
+        self.assertIn("├ Fees ❌ 1.20 SOL (rug si &lt; 2 SOL)", text)
         self.assertIn("├ Dust wallets ❌ 68,00 % (rug si ≥ 50 %)", text)
 
     def test_auditor_fees_dust_missing(self):

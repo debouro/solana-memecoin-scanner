@@ -120,14 +120,14 @@ def format_alert(mint: str, info: dict, *, status: str):
     top10 = info.get("top10_pct")
     # 3 états comme le Profil A : inconnu (None) -> "—", JAMAIS ✅ (un ✅ sur donnée inconnue mentirait)
     top10_mark = ("🚫" if top10 >= TOP10_RULE_PCT else "✅") if top10 is not None else "—"
-    top10_detail = (f"{fmt_pct(top10)} (seuil < {TOP10_RULE_PCT:.0f} %, hors règle)"
+    top10_detail = (f"{fmt_pct(top10)} (seuil &lt; {TOP10_RULE_PCT:.0f} %, hors règle)"
                     if top10 is not None and top10 >= TOP10_RULE_PCT
                     else (fmt_pct(top10) if top10 is not None else "—"))
     fees = info.get("fees_paid_sol")
     fees_mark = "—" if fees is None else ("✅" if fees >= FEES_RULE_MIN_SOL else "❌")
     fees_detail = fmt_sol(fees)
     if fees is not None and fees < FEES_RULE_MIN_SOL:
-        fees_detail += f" (rug si < {FEES_RULE_MIN_SOL:.0f} SOL)"
+        fees_detail += f" (rug si &lt; {FEES_RULE_MIN_SOL:.0f} SOL)"
     dust = info.get("dust_wallet_pct")
     dust_mark = "—" if dust is None else ("❌" if dust >= DUST_RULE_MAX_PCT else "✅")
     dust_detail = fmt_pct(dust)
