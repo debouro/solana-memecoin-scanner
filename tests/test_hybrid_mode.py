@@ -148,3 +148,14 @@ class TestHybridMode(unittest.TestCase):
         status, reasons = self._decide("hybrid")
         self.assertEqual(status, "active")
         self.assertEqual(reasons, "")
+
+
+class TestHybridDevSold(unittest.TestCase):
+    def test_hybrid_flags_dev_sold_50(self):
+        # eval 09/12 : dev_sold>=50% lift 1,20 IC95 1,05-1,28 -> ON par défaut en hybrid
+        r, why = rug.is_rug(dev_sold_pct=0.8, s=_S(rug_dev_sold_min=50.0))
+        self.assertTrue(r)
+        self.assertTrue(any("dev_sold" in w for w in why))
+        # off par défaut en mode own (-1)
+        r, _ = rug.is_rug(dev_sold_pct=0.8, s=_S(rug_dev_sold_min=-1.0))
+        self.assertFalse(r)

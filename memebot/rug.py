@@ -24,7 +24,7 @@ def is_rug(*, creator_share=None, top10_weight=None, fees_paid_sol=None,
            pnl_pct=None, s=None, mint_auth=None, freeze_auth=None,
            seen_before_count=None, creator_rug_history=None,
            same_slot_as_dev=None, time_to_thr_s=None, launch_burst=None,
-           launch_block_share=None) -> tuple:
+           launch_block_share=None, dev_sold_pct=None) -> tuple:
     """Retourne (rug: bool, raisons: [str]).
     same_slot_as_dev / time_to_thr_s : règles "bloc de lancement" validées IC95>1 en shadow
     (lift 3,36 IC 1,00-1,83 et lift 1,51 IC 1,03-1,67) — désactivées par défaut
@@ -68,4 +68,8 @@ def is_rug(*, creator_share=None, top10_weight=None, fees_paid_sol=None,
         reasons.append(f"launch_block_share={launch_block_share:.2f}")
     if pnl_pct is not None and pnl_pct < -0.9:
         reasons.append("pnl<-90%")
+    # dev a vendu >= X % de son achat initial (eval 09/12 : lift 1,20 IC95 1,05-1,28 -> activé)
+    dsmin = g("rug_dev_sold_min", -1.0)
+    if dsmin >= 0 and dev_sold_pct is not None and dev_sold_pct * 100.0 >= dsmin:
+        reasons.append(f"dev_sold>={dev_sold_pct*100:.0f}%")
     return bool(reasons), reasons

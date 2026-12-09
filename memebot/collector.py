@@ -545,7 +545,8 @@ class Collector:
                                          fresh_holdings_pct=(tsignals or {}).get("fresh_holdings_pct"),
                                          seen_before_count=(rep or {}).get("seen_before_count"),
                                          creator_rug_history=(rep or {}).get("creator_rug_history"),
-                                         rugcheck=rugcheck, time_to_thr_s=time_to_thr)
+                                         rugcheck=rugcheck, time_to_thr_s=time_to_thr,
+                                         dev_sold_pct=dev_sold)
             self._maybe_alert(mint, ts, mcap_usd, triggers)
         if mcap_usd is not None:
             for alert_id in watch.fire_due(self.conn, mint, mcap_usd, ts, self._watch_sender()):
@@ -700,7 +701,7 @@ class Collector:
                                top10_weight_chain=None, creator_share_chain=None,
                                fresh_holdings_pct=None, seen_before_count=None,
                                creator_rug_history=None, rugcheck=None,
-                               time_to_thr_s=None) -> None:
+                               time_to_thr_s=None, dev_sold_pct=None) -> None:
         """Au franchissement du seuil de décision (12k$) : rug-check avec les signaux
         connus à t_décision (holder stats depuis les trades + bundles). Si rug ->
         status='rug' (exclu des labels, plus sondé). Les champs enrichis (fees, dust)
@@ -769,6 +770,7 @@ class Collector:
             eff.rug_launch_block_share_min = getattr(self.s, "rug_hybrid_launch_block_share_min", -1.0)
             eff.rug_seen_before_min = getattr(self.s, "rug_hybrid_seen_before_min", 1)
             eff.rug_fresh_holdings_max = getattr(self.s, "rug_hybrid_fresh_max", 2.0)
+            eff.rug_dev_sold_min = getattr(self.s, "rug_hybrid_dev_sold_min", 50.0)  # ON (eval IC95 1,05-1,28)
 
             def _sig(name):
                 r = self.conn.execute(
@@ -787,6 +789,7 @@ class Collector:
                 same_slot_as_dev=_sig("same_slot_as_dev"),
                 launch_burst=_sig("launch_burst"),
                 launch_block_share=_sig("launch_block_share"),
+                dev_sold_pct=dev_sold_pct,
                 time_to_thr_s=time_to_thr_s,
                 s=eff,
             )

@@ -169,6 +169,7 @@ class Settings:
     # Règles "bloc de lancement" (own, off par défaut) + seuils du mode HYBRID (collecte 3) :
     # hybrid = auth + same_slot + time_to_thr + fresh(15 %) ; règles bruyantes (dust,
     # creator_rug_hist, seen_before, top10, creator_share, fees, bundle) y sont désactivées.
+    rug_dev_sold_min: float = _env_float("RUG_DEV_SOLD_MIN", -1.0)  # -1 = off (own mode)
     # Seuils >= : -1 = OFF (9999 ne marche plus : les compteurs dépassent 9999 avec les logs)
     rug_same_slot_min: int = _env_int("RUG_SAME_SLOT_MIN", -1)
     rug_time_to_thr_max_s: float = _env_float("RUG_TIME_TO_THR_MAX_S", -1.0)  # -1 = off
@@ -186,6 +187,8 @@ class Settings:
     # seen_before OFF en hybrid : 2 faux flags live sur des bangers (x1 puis x5, 08/12).
     rug_hybrid_seen_before_min: int = _env_int("RUG_HYBRID_SEEN_BEFORE_MIN", 9999)
     rug_hybrid_fresh_max: float = _env_float("RUG_HYBRID_FRESH_MAX", 2.0)  # 2.0 = off (lift 0,83)
+    # dev_sold>=50% activé en hybrid : seule règle avec lift 1,20 et IC95 1,05-1,28 (eval 09/12, 230 coins)
+    rug_hybrid_dev_sold_min: float = _env_float("RUG_HYBRID_DEV_SOLD_MIN", 50.0)
     rug_hybrid_time_to_thr_max_s: float = _env_float("RUG_HYBRID_TIME_TO_THR_MAX_S", -1.0)  # off (IC 0,89-1,42)
     # Mode de décision rug à 12k$ : "own" = nos règles is_rug ; "rugcheck" = verdict RugCheck
     # (score >= RUGCHECK_RUG_SCORE -> rug). PAS de fallback en mode rugcheck : si RugCheck est
