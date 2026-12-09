@@ -1003,6 +1003,28 @@ class Collector:
             "status": status,
             "ts": ts,
         })
+        self._send_rugtest(mint, ts)
+
+    def _send_rugtest(self, mint: str, ts: float) -> None:
+        """Salon 'rug test' : message MINIMAL (nom + mint + 2 boutons Rug/Pas rug), sans aucun
+        de nos signaux -> label humain non biaisé. 0 = désactivé. Un clic = certitude à t0."""
+        topic = getattr(self.s, "tg_rugtest_topic_id", 0)
+        group = getattr(self.s, "tg_group_id", 0)
+        token = self.s.telegram_bot_token
+        if not (topic and group and token):
+            return
+        row = self.conn.execute("SELECT name, symbol FROM coins WHERE mint=?", (mint,)).fetchone()
+        title = " ".join(p for p in (row or ("", "")) if p) or mint[:12]
+        try:
+            from .notify import send_telegram_message
+            send_telegram_message(
+                token, int(group),
+                f"🔬 <b>Rug test</b> · {title}\n<code>{mint}</code>",
+                buttons=[[("🚫 Rug", f"rugtest:rug:{mint}"), ("✅ Pas rug", f"rugtest:pasrug:{mint}")]],
+                timeout=self.s.request_timeout_s, thread_id=int(topic))
+            self.journal.append({"type": "rugtest_sent", "mint": mint, "ts": ts})
+        except Exception as exc:
+            self.journal.append({"type": "alert_error", "mint": mint, "error": str(exc), "ts": ts})
 
     def poll_post_migration(self, ts: float) -> None:
         rows = self.conn.execute(

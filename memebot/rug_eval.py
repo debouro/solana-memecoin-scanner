@@ -381,3 +381,75 @@ def format_report(report: dict) -> str:
             f"{lift:>6} {lci:>13} {auc:>5} {aci:>11} {rr:>8}"
         )
     return "\n".join(lines)
+
+
+def manual_label_report(conn, tier="mcap_12000", n_boot=200, seed=42) -> dict:
+    """Évalue les règles contre les LABELS MANUELS (boutons Telegram 'rug test') :
+    un clic = certitude humaine à t0. Retourne aussi l'accord auto↔manuel."""
+    from .reputation import seen_before_count, creator_rug_history
+
+    labels = db.get_rug_labels(conn)  # {mint: 'rug'|'pas_rug'}
+    auto = {m: r for m, r in conn.execute(
+        "SELECT mint, rug_true FROM rug_eval WHERE tier=?", (tier,)).fetchall()}
+    both = {m: (labels[m], auto[m]) for m in labels if m in auto}
+    agree = sum(1 for m, (lab, a) in both.items() if (lab == "rug") == bool(a))
+    out = {"tier": tier, "n_labels": len(labels), "n_avec_auto": len(both),
+           "accord_pct": (100.0 * agree / len(both)) if both else None,
+           "rules": {}}
+    # mêmes features que eval_rules, sur le sous-ensemble labellisé
+    rows = []
+    for mint, verdict in labels.items():
+        t0row = conn.execute("SELECT t_decision FROM rug_eval WHERE mint=? AND tier=?",
+                             (mint, tier)).fetchone()
+        if not t0row:
+            continue
+        t0 = t0row[0]
+        crow = conn.execute("SELECT creator, created_at FROM coins WHERE mint=?", (mint,)).fetchone()
+        creator, created_at = (crow[0], crow[1]) if crow else (None, None)
+        feat = trade_features_at(conn, mint, t0, created_at, creator)
+        snap = conn.execute(
+            "SELECT fees_paid_sol, dust_wallet_pct, mint_auth, freeze_auth, top10_weight_chain, "
+            "creator_share_chain, velocity_usd_min, time_to_threshold_s, holders_chain, dev_sold_pct, "
+            "rugcheck_score FROM snapshots WHERE mint=? AND trigger=? ORDER BY ts LIMIT 1",
+            (mint, tier)).fetchone()
+        if snap:
+            feat.update({"fees_paid_sol": snap[0], "dust_wallet_pct": snap[1],
+                         "mint_auth_active": bool(snap[2]), "freeze_auth_active": bool(snap[3]),
+                         "top10_weight": snap[4], "creator_share": snap[5],
+                         "velocity_usd_min": snap[6], "time_to_threshold_s": snap[7],
+                         "holders_chain": snap[8], "dev_sold_pct": snap[9], "rugcheck_score": snap[10]})
+        for sname in ("sigs_total", "launch_burst", "launch_block_share", "launch_block_buyers", "same_slot_as_dev"):
+            srow = conn.execute("SELECT value FROM signals WHERE mint=? AND name=? ORDER BY as_of DESC LIMIT 1",
+                                (mint, sname)).fetchone()
+            if srow and srow[0] is not None:
+                feat[sname] = srow[0]
+        if creator:
+            feat["seen_before_count"] = seen_before_count(conn, mint, t0, tier)
+            feat["creator_rug_history"] = creator_rug_history(conn, creator, t0, tier)
+        rows.append((mint, verdict == "rug", feat))
+    n = len(rows)
+    n_rug = sum(1 for _, r, _ in rows if r)
+    out["n"] = n
+    out["n_rug"] = n_rug
+    if n and n_rug:
+        base = n_rug / n
+        for name, key, thr, op in RULES:
+            vals = [(m, r, f) for m, r, f in rows if f.get(key) is not None]
+            if not vals:
+                continue
+            hit = [r for _, r, f in vals if _rule_fired(key, thr, op, f)]
+            if not hit:
+                continue
+            lift = (sum(hit) / len(hit)) / base
+            out["rules"][name] = {"n": len(vals), "hit": len(hit), "lift": round(lift, 2)}
+    return out
+
+
+def format_manual_report(rep: dict) -> str:
+    lines = [f"=== Labels manuels (boutons rug test) — palier {rep['tier']} ===",
+             f"labels: {rep['n_labels']} · avec vérité auto: {rep['n_avec_auto']} · "
+             f"accord auto↔manuel: {rep['accord_pct'] and round(rep['accord_pct'], 1)} %",
+             f"sous-ensemble évalué: n={rep['n']} (rugs: {rep['n_rug']})"]
+    for name, m in sorted(rep["rules"].items(), key=lambda kv: -kv[1]["lift"]):
+        lines.append(f"  {name:32s} n={m['n']:3d} hit={m['hit']:3d} lift={m['lift']}")
+    return "\n".join(lines)

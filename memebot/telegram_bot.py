@@ -107,6 +107,15 @@ def build_application(settings, conn):
         if not auth.get_or_register_owner(conn, query.message.chat.id):
             await query.answer("Accès restreint.")
             return
+        if query.data.startswith("rugtest:"):
+            # Boutons du salon « rug test » : rugtest:<verdict>:<mint> — un clic = certitude à t0
+            _, verdict, mint = query.data.split(":", 2)
+            db.insert_rug_label(conn, mint, query.message.chat.id, verdict, time.time())
+            await query.answer(f"✅ Label enregistré : {verdict}")
+            await query.edit_message_text(
+                query.message.text + f"\n\n🏷️ <b>{'🚫 RUG' if verdict == 'rug' else '✅ PAS RUG'}</b> (confirmé)"
+            )
+            return
         await query.answer()
         screen = query.data.split(":", 1)[1]
         if screen == "sante":

@@ -212,6 +212,11 @@ def main(argv=None) -> None:
         report = rug_eval.eval_rules(conn, tier=args.tier)
         print(rug_eval.format_report(report))
         print(f"(vérité terrain calculée sur {n} coins)")
+        # section labels manuels (boutons Telegram 'rug test') si présents
+        manual = rug_eval.manual_label_report(conn, tier=args.tier)
+        if manual["n_labels"]:
+            print()
+            print(rug_eval.format_manual_report(manual))
     elif args.cmd == "daily-check":
         from . import db
         from .daily_check import daily_check, format_report

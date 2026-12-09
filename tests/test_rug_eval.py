@@ -222,3 +222,61 @@ class TestCompositeRules(unittest.TestCase):
         # règles unitaires fresh à plusieurs seuils présentes
         for name in ("fresh>=13%", "fresh>=15%", "fresh>=25%", "fresh>=50%"):
             self.assertIn(name, report["rules"])
+
+
+class TestManualLabels(unittest.TestCase):
+    def test_rug_labels_roundtrip_and_manual_report(self):
+        import tempfile, os
+        from memebot import db as dbmod
+        tmp = tempfile.mkdtemp()
+        conn = dbmod.connect(os.path.join(tmp, "t.db"))
+        dbmod.insert_coin(conn, "M1", "N", "S", "C1", 100.0, curve_type="standard")
+        dbmod.insert_coin(conn, "M2", "N", "S", "C2", 100.0, curve_type="standard")
+        for m, t in (("M1", 1000.0), ("M2", 1000.0)):
+            dbmod.insert_snapshot(conn, mint=m, ts=t, trigger="mcap_12000", mcap_usd=12000.0,
+                                 price_usd=1.0, holders=10, top10_weight=None, creator_share=None)
+        conn.execute("INSERT OR REPLACE INTO rug_eval(mint, tier, t_decision, dd_15m, creator_pos, creator_sold_10m, rug_true) VALUES ('M1','mcap_12000',1000.0,0.8,0.1,True,1)")
+        conn.execute("INSERT OR REPLACE INTO rug_eval(mint, tier, t_decision, dd_15m, creator_pos, creator_sold_10m, rug_true) VALUES ('M2','mcap_12000',1000.0,0.1,0.1,False,0)")
+        conn.commit()
+        dbmod.insert_rug_label(conn, "M1", 42, "rug", 1001.0)
+        dbmod.insert_rug_label(conn, "M2", 42, "pas_rug", 1001.0)
+        labels = dbmod.get_rug_labels(conn)
+        self.assertEqual(labels, {"M1": "rug", "M2": "pas_rug"})
+        from memebot import rug_eval
+        rep = rug_eval.manual_label_report(conn)
+        self.assertEqual(rep["n_labels"], 2)
+        self.assertEqual(rep["n_avec_auto"], 2)
+        self.assertAlmostEqual(rep["accord_pct"], 100.0)  # auto et manuel d'accord ici
+        txt = rug_eval.format_manual_report(rep)
+        self.assertIn("Labels manuels", txt)
+        conn.close()
+
+
+class TestRugtestAlert(unittest.TestCase):
+    def test_rugtest_message_sent_when_topic_configured(self):
+        from tests.test_collector import make_collector, FakeDex, FakeRpcPoll
+        import memebot.collector as C
+        col, conn, journal = make_collector(FakeDex({}))
+        col.rpc = FakeRpcPoll(curves={})
+        col.s.tg_group_id = -100123
+        col.s.tg_alerts_topic_id = 2
+        col.s.tg_rugtest_topic_id = 7
+        col.s.telegram_bot_token = "tok"
+        sent = []
+        orig = C.send_telegram_message if hasattr(C, "send_telegram_message") else None
+        import memebot.notify as notify
+        old = notify.send_telegram_message
+        # le collecteur importe send_telegram_message localement -> on patch notify
+        notify.send_telegram_message = lambda *a, **k: sent.append((a, k))
+        try:
+            col._send_rugtest("MINTX", 1000.0)
+        finally:
+            notify.send_telegram_message = old
+        self.assertEqual(len(sent), 1)
+        a, k = sent[0]
+        self.assertEqual(k.get("thread_id"), 7)
+        self.assertIn("MINTX", a[2])
+        buttons = k.get("buttons")
+        self.assertEqual(buttons[0][0][1], "rugtest:rug:MINTX")
+        self.assertEqual(buttons[0][1][1], "rugtest:pasrug:MINTX")
+        self.assertTrue(any(e.get("type") == "rugtest_sent" for e in journal.events))

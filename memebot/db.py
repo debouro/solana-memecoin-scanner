@@ -147,6 +147,13 @@ CREATE INDEX IF NOT EXISTS idx_trades_mint_ts ON trades(mint, ts);
 CREATE INDEX IF NOT EXISTS idx_snapshots_mint_trigger ON snapshots(mint, trigger);
 CREATE INDEX IF NOT EXISTS idx_gaps_mint ON gaps(mint);
 CREATE INDEX IF NOT EXISTS idx_coin_sigs_mint_slot ON coin_sigs(mint, slot);
+CREATE TABLE IF NOT EXISTS rug_labels (
+    mint TEXT NOT NULL,
+    chat_id INTEGER NOT NULL,
+    verdict TEXT NOT NULL,          -- 'rug' | 'pas_rug' (clic humain certain à t0)
+    ts REAL NOT NULL,
+    PRIMARY KEY (mint, chat_id)
+);
 """
 
 
@@ -478,3 +485,17 @@ def counts(conn) -> dict:
     for table in ("coins", "trades", "snapshots", "gaps", "post_migration_prices", "labels", "signals", "verdicts"):
         out[table] = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
     return out
+
+
+def insert_rug_label(conn: sqlite3.Connection, mint: str, chat_id: int, verdict: str, ts: float) -> None:
+    """Label humain 'rug test' (boutons Telegram) : clic = certitude à t0."""
+    conn.execute(
+        "INSERT OR REPLACE INTO rug_labels(mint, chat_id, verdict, ts) VALUES (?,?,?,?)",
+        (mint, chat_id, verdict, ts),
+    )
+    conn.commit()
+
+
+def get_rug_labels(conn: sqlite3.Connection) -> dict:
+    """{mint: verdict} — derniers labels humains (un clic = une certitude)."""
+    return {m: v for m, v in conn.execute("SELECT mint, verdict FROM rug_labels").fetchall()}
