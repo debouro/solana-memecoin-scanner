@@ -15,8 +15,14 @@ def send_telegram_message(token: str, chat_id: int, text_html: str, buttons=None
     if thread_id:
         payload["message_thread_id"] = thread_id
     if buttons:
+        # préfixe "cb:" -> bouton CALLBACK (callback_data) ; sinon bouton URL
+        # (Telegram refuse les URL du type "rugtest:..." -> 400 "Wrong port number")
         payload["reply_markup"] = {
-            "inline_keyboard": [[{"text": label, "url": url} for label, url in row] for row in buttons]
+            "inline_keyboard": [
+                [{"text": label, "callback_data": u[3:]} if u.startswith("cb:")
+                 else {"text": label, "url": u} for label, u in row]
+                for row in buttons
+            ]
         }
     # Telegram refuse > 4096 caractères (400) -> on tronque PROPREMENT avant l'envoi,
     # à la limite d'une ligne, pour ne pas couper la carte en plein milieu

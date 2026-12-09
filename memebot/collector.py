@@ -1020,7 +1020,7 @@ class Collector:
             send_telegram_message(
                 token, int(group),
                 f"🔬 <b>Rug test</b> · {title}\n<code>{mint}</code>",
-                buttons=[[("🚫 Rug", f"rugtest:rug:{mint}"), ("✅ Pas rug", f"rugtest:pasrug:{mint}")]],
+                buttons=[[("🚫 Rug", f"cb:rugtest:rug:{mint}"), ("✅ Pas rug", f"cb:rugtest:pasrug:{mint}")]],
                 timeout=self.s.request_timeout_s, thread_id=int(topic))
             self.journal.append({"type": "rugtest_sent", "mint": mint, "ts": ts})
         except Exception as exc:

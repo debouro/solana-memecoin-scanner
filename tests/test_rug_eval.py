@@ -277,6 +277,6 @@ class TestRugtestAlert(unittest.TestCase):
         self.assertEqual(k.get("thread_id"), 7)
         self.assertIn("MINTX", a[2])
         buttons = k.get("buttons")
-        self.assertEqual(buttons[0][0][1], "rugtest:rug:MINTX")
-        self.assertEqual(buttons[0][1][1], "rugtest:pasrug:MINTX")
+        self.assertEqual(buttons[0][0][1], "cb:rugtest:rug:MINTX")
+        self.assertEqual(buttons[0][1][1], "cb:rugtest:pasrug:MINTX")
         self.assertTrue(any(e.get("type") == "rugtest_sent" for e in journal.events))
