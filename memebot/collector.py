@@ -96,7 +96,13 @@ def _rss_mb():
     return None
 
 
-def fetch_curves_robust(rpc, mints, on_error=None, batch: int = 100, sub: int = 10, max_workers: int = 8):
+def fetch_curves_robust(rpc, mints, on_error=None, batch: int = 100, sub: int = 10, max_workers: int = 8,
+                        deadline_s: float = 25.0):
+    """deadline_s : au-delà, on abandonne les retries (sinon des batchs en erreur en masse
+    -> retries séquentiels x10 -> poll_active bloqué des heures, vu en live 09/12)."""
+    import time as _t
+
+    t0 = _t.time()
     """getMultipleAccounts par batchs de 100, appelés EN PARALLÈLE (moins de latence cumulée,
     donc des cycles plus courts et moins de risques de dépasser le seuil de trou).
     Si un batch échoue (429…), on le découpe en sous-batchs de 10.
@@ -124,6 +130,9 @@ def fetch_curves_robust(rpc, mints, on_error=None, batch: int = 100, sub: int = 
         if on_error:
             on_error(err)
         for j in range(0, len(chunk), sub):
+            if _t.time() - t0 > deadline_s:
+                failed.update(chunk[j:])  # deadline atteinte : on abandonne le reste du chunk
+                break
             part = chunk[j : j + sub]
             try:
                 out.update(rpc.get_bonding_curves(part))
@@ -1666,7 +1675,11 @@ class Collector:
 
     async def _poll_loop(self) -> None:
         while not self._stop.exists():
+            t0 = time.time()
             await self.poll_active(time.time())
+            dt = time.time() - t0
+            if dt > 90:  # watchdog : un cycle qui bloque > 90 s doit être visible
+                self.journal.append({"type": "poll_slow", "duration_s": round(dt, 1), "ts": time.time()})
             await asyncio.sleep(self.s.poll_interval_s)
 
     async def run(self) -> None:
