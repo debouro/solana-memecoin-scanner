@@ -23,6 +23,10 @@ class TestGroundTruth(unittest.TestCase):
         db.insert_snapshot(self.conn, mint=mint, ts=1000.0, trigger="mcap_12000",
                            mcap_usd=12000.0, price_usd=1.0, holders=None,
                            top10_weight=None, creator_share=None)
+        # prix post-décision dans la fenêtre 15 min (sinon rug_true=-1 'inconnu', exclu de l'eval)
+        db.insert_snapshot(self.conn, mint=mint, ts=1001.0, trigger="mcap_12000",
+                           mcap_usd=12000.0, price_usd=1.0, holders=None,
+                           top10_weight=None, creator_share=None)
 
     def test_drawdown_70pct_in_15m_is_rug(self):
         self._coin(MINT)
@@ -164,6 +168,9 @@ class TestEvalNewFeatures(unittest.TestCase):
                            mcap_usd=12000.0, price_usd=1.0, holders=None,
                            top10_weight=None, creator_share=None,
                            time_to_threshold_s=30.0, velocity_usd_min=-5.0, holders_chain=8)
+        db.insert_snapshot(self.conn, mint=MINT, ts=1001.0, trigger="mcap_12000",
+                           mcap_usd=12000.0, price_usd=1.0, holders=None,
+                           top10_weight=None, creator_share=None)
         db.insert_signal(self.conn, MINT, 1000.0, "sigs_total", 150.0)
         db.insert_signal(self.conn, MINT, 1000.0, "launch_burst", 7.0)
         rug_eval.compute_ground_truth(self.conn)
@@ -179,6 +186,9 @@ class TestEvalNewFeatures(unittest.TestCase):
         db.insert_snapshot(self.conn, mint=MINT, ts=1000.0, trigger="mcap_12000",
                            mcap_usd=12000.0, price_usd=1.0, holders=None,
                            top10_weight=None, creator_share=None, dev_sold_pct=0.8)
+        db.insert_snapshot(self.conn, mint=MINT, ts=1001.0, trigger="mcap_12000",
+                           mcap_usd=12000.0, price_usd=1.0, holders=None,
+                           top10_weight=None, creator_share=None)
         rug_eval.compute_ground_truth(self.conn)
         rep = rug_eval.eval_rules(self.conn, with_reputation=False)
         self.assertIn("dev_sold>=50%", rep["rules"])
@@ -280,3 +290,40 @@ class TestRugtestAlert(unittest.TestCase):
         self.assertEqual(buttons[0][0][1], "cb:rugtest:rug:MINTX")
         self.assertEqual(buttons[0][1][1], "cb:rugtest:pasrug:MINTX")
         self.assertTrue(any(e.get("type") == "rugtest_sent" for e in journal.events))
+
+
+class TestGroundTruthUnknown(unittest.TestCase):
+    """Pas de données de prix post-décision -> rug_true=-1 (inconnu), JAMAIS 0 (pas rug)."""
+
+    def _conn(self):
+        import sqlite3
+        from memebot import db
+        conn = sqlite3.connect(":memory:")
+        db.init_db(conn)
+        return conn
+
+    def test_sans_prix_dans_la_fenetre_rug_inconnu(self):
+        from memebot.rug_eval import ground_truth_at, compute_ground_truth, eval_rules
+        conn = self._conn()
+        db.insert_coin(conn, "MUNK", "U", "U", "creator1", 1000.0)
+        # décision à 2000, AUCUN snapshot après -> pas de prix observables
+        conn.execute("INSERT INTO snapshots(mint, ts, trigger, mcap_usd) VALUES ('MUNK', 2000.0, 'mcap_12000', 12000.0)")
+        conn.commit()
+        rug, dd, cpos, csold = ground_truth_at(conn, "MUNK", 2000.0)
+        assert rug == -1 and dd == 0.0
+        compute_ground_truth(conn)
+        row = conn.execute("SELECT rug_true FROM rug_eval WHERE mint='MUNK'").fetchone()
+        assert row[0] == -1
+        # l'eval exclut l'inconnu : 0 coin évalué
+        rep = eval_rules(conn)
+        assert rep["n"] == 0 and rep["n_unknown"] == 1
+
+    def test_avec_prix_dans_la_fenetre_rug_calcule(self):
+        from memebot.rug_eval import ground_truth_at
+        conn = self._conn()
+        db.insert_coin(conn, "MOK", "O", "O", "creator1", 1000.0)
+        conn.execute("INSERT INTO snapshots(mint, ts, trigger, mcap_usd, price_usd) VALUES ('MOK', 2000.0, 'mcap_12000', 12000.0, 1.0)")
+        conn.execute("INSERT INTO snapshots(mint, ts, trigger, mcap_usd, price_usd) VALUES ('MOK', 2100.0, 'mcap_12000', 3000.0, 0.2)")  # -80%
+        conn.commit()
+        rug, dd, _, _ = ground_truth_at(conn, "MOK", 2000.0)
+        assert rug == 1 and dd >= 0.70

@@ -55,6 +55,10 @@ class TestEvalLaunchBlockRules(unittest.TestCase):
         db.insert_snapshot(conn, mint="M", ts=1000.0, trigger="mcap_12000",
                            mcap_usd=12000.0, price_usd=1.0, holders=None,
                            top10_weight=None, creator_share=None)
+        # prix post-décision dans la fenêtre 15 min (sinon rug_true=-1, exclu de l'eval)
+        db.insert_snapshot(conn, mint="M", ts=1001.0, trigger="mcap_12000",
+                           mcap_usd=12000.0, price_usd=1.0, holders=None,
+                           top10_weight=None, creator_share=None)
         db.insert_signal(conn, "M", 1000.0, "launch_block_buyers", 8.0)
         db.insert_signal(conn, "M", 1000.0, "same_slot_as_dev", 3.0)
         rug_eval.compute_ground_truth(conn)

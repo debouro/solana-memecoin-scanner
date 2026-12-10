@@ -114,6 +114,11 @@ def ground_truth_at(conn, mint, t0):
         "SELECT ts, price_usd FROM post_migration_prices WHERE mint=? AND price_usd IS NOT NULL",
         (mint,),
     ).fetchall()
+    prices_in_window = [(ts, p) for ts, p in prices if t0 < ts <= t0 + DD_15M_S]
+    if not prices_in_window:
+        # PAS de données de prix post-décision (panne, blacklist, coin non sondé) :
+        # on ne sait PAS -> rug_true = -1 (inconnu), EXCLU de l'eval — jamais compté "pas rug".
+        return -1, 0.0, 0.0, 0.0
     dd = _dd(sorted(prices), t0, DD_15M_S)
     crow = conn.execute("SELECT creator FROM coins WHERE mint=?", (mint,)).fetchone()
     creator = crow[0] if crow else None
@@ -256,7 +261,7 @@ def eval_rules(conn, tier="mcap_12000", n_boot=200, seed=42, with_reputation=Tru
     report = {"tier": tier, "n": 0, "n_rug": 0, "rules": {}}
     rows_all = []
     for mint, t0, rug in conn.execute(
-        "SELECT mint, t_decision, rug_true FROM rug_eval WHERE tier=?", (tier,)
+        "SELECT mint, t_decision, rug_true FROM rug_eval WHERE tier=? AND rug_true IN (0,1)", (tier,)
     ).fetchall():
         crow = conn.execute(
             "SELECT creator, created_at FROM coins WHERE mint=?", (mint,)
@@ -305,6 +310,8 @@ def eval_rules(conn, tier="mcap_12000", n_boot=200, seed=42, with_reputation=Tru
         report["n_rug"] += rug
     base = report["n_rug"] / report["n"] if report["n"] else 0.0
     report["base_rate"] = base
+    report["n_unknown"] = conn.execute(
+        "SELECT COUNT(*) FROM rug_eval WHERE tier=? AND rug_true=-1", (tier,)).fetchone()[0]
     for name, key, thr, mode in RULES:
         rows = [(1 if _rule_fired(key, thr, mode, f) else 0, rug)
                 for _, rug, f in rows_all if _rule_fired(key, thr, mode, f) is not None]
@@ -369,7 +376,9 @@ def format_report(report: dict) -> str:
     b = report.get("base_rate")
     lines = [
         f"Palier {report['tier']} : {report['n']} coins, {report['n_rug']} rugs (taux de base "
-        f"{'—' if b is None else f'{b:.3f}'})",
+        f"{'—' if b is None else f'{b:.3f}'})"
+        + (f" · {report.get('n_unknown', 0)} inconnus (pas de données post-décision, exclus)"
+           if report.get("n_unknown") else ""),
         f"{'règle':<24} {'n':>4} {'rug':>4} {'TP':>3} {'FP':>3} {'FN':>3} {'lift':>6} {'IC95':>13} {'AUC':>5} {'IC95':>11} {'rug%rest':>8}",
     ]
     for name, r in report["rules"].items():
@@ -392,7 +401,7 @@ def manual_label_report(conn, tier="mcap_12000", n_boot=200, seed=42) -> dict:
 
     labels = db.get_rug_labels(conn)  # {mint: 'rug'|'pas_rug'}
     auto = {m: r for m, r in conn.execute(
-        "SELECT mint, rug_true FROM rug_eval WHERE tier=?", (tier,)).fetchall()}
+        "SELECT mint, rug_true FROM rug_eval WHERE tier=? AND rug_true IN (0,1)", (tier,)).fetchall()}
     both = {m: (labels[m], auto[m]) for m in labels if m in auto}
     agree = sum(1 for m, (lab, a) in both.items() if (lab == "rug") == bool(a))
     out = {"tier": tier, "n_labels": len(labels), "n_avec_auto": len(both),
