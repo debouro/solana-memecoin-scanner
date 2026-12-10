@@ -370,6 +370,101 @@ def test_st_pump_filter_variantes_markers():
     assert not _looks_pumpfun({"mint": "pumper123"})  # 'pump' au milieu ne compte pas
 
 
+def test_st_parse_risk_payload_variantes():
+    from memebot.sources.solanatracker import _parse_risk_payload
+    assert _parse_risk_payload(None) == {"score": None, "flags": []}
+    assert _parse_risk_payload(7) == {"score": 7.0, "flags": []}
+    assert _parse_risk_payload({"score": 3, "flags": ["a", "b"]})["score"] == 3.0
+    r = _parse_risk_payload({"riskScore": 8.5, "riskFlags": ["LP not burned"]})
+    assert r["score"] == 8.5 and r["flags"] == ["LP not burned"]
+    r = _parse_risk_payload({"risk": {"score": 6, "risks": ["mint auth"]}})
+    assert r["score"] == 6.0 and r["flags"] == ["mint auth"]
+    r = _parse_risk_payload({"risk": 4})
+    assert r["score"] == 4.0
+
+
+def test_st_latest_inclut_risk_inline_item(monkeypatch):
+    from memebot.sources.solanatracker import SolanaTrackerClient
+    c = SolanaTrackerClient("k")
+    class R:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self):
+            return [{"token": {"mint": "M1pump", "creation": {"creator": "c", "timestamp": 1_800_000_000_000}},
+                     "pools": [{"market": "pumpfun"}], "risk": {"score": 9, "risks": ["dev sold"]}}]
+    monkeypatch.setattr(c.session, "get", lambda *a, **k: R())
+    evs = c.latest_pumpfun_events()
+    assert evs[0]["st_risk"]["score"] == 9.0 and evs[0]["st_risk"]["flags"] == ["dev sold"]
+
+
+def _st_collector():
+    from tests.test_collector import make_collector, FakeDex
+    from memebot.sources.solanatracker import SolanaTrackerClient
+    col, conn, journal = make_collector(FakeDex({}))
+    col.st_client = SolanaTrackerClient("k")
+    col.st_client.on_request = col._st_count_request
+    col._st_last = 0.0
+    return col, conn, journal
+
+
+def test_st_risk_cache_frais_pas_dappel_api():
+    col, conn, journal = _st_collector()
+    col._st_risk_cache["M1"] = {"score": 9.0, "flags": ["x"], "ts": 1000.0}
+    def boom(mint): raise AssertionError("ne doit pas appeler l'API")
+    col.st_client.token_risk = boom
+    risk, src = col._st_get_risk("M1", 1000.0 + 600)  # 10 min < TTL 1800s
+    assert src == "inline_fresh" and risk["score"] == 9.0
+
+
+def test_st_risk_fallback_api_si_pas_cache_et_budget_ok(monkeypatch):
+    col, conn, journal = _st_collector()
+    class R:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"token": {"riskScore": 5.0, "riskFlags": ["f"]}}
+    monkeypatch.setattr(col.st_client.session, "get", lambda *a, **k: R())
+    risk, src = col._st_get_risk("M2", 1000.0)
+    assert src == "api" and risk["score"] == 5.0
+    assert col._st_risk_cache["M2"]["score"] == 5.0
+    # compteur mensuel persisté (1 risk) — clé calculée sur l'heure réelle comme en prod
+    import time as _time
+    from memebot import db
+    key = col._st_month_key(_time.time())
+    assert int(db.get_meta(conn, key)) == 1
+    assert int(db.get_meta(conn, key + "_risk")) == 1
+
+
+def test_st_risk_budget_epuise_plus_dappel_api():
+    col, conn, journal = _st_collector()
+    from memebot import db
+    import time as _time
+    key = col._st_month_key(_time.time())  # même clé que le compteur interne
+    db.set_meta(conn, key, 2500)          # budget 2500 atteint
+    db.set_meta(conn, key + "_risk", 300)  # cap mou atteint aussi
+    def boom(mint): raise AssertionError("budget épuisé = pas d'appel")
+    col.st_client.token_risk = boom
+    # sans cache -> None, jamais bloquant
+    risk, src = col._st_get_risk("M3", 1000.0)
+    assert risk is None and src == "budget_exhausted"
+    # avec cache périmé -> réutilisé en dernier recours
+    col._st_risk_cache["M3"] = {"score": 2.0, "flags": [], "ts": -100000.0}
+    risk, src = col._st_get_risk("M3", 1000.0)
+    assert src == "inline_stale" and risk["score"] == 2.0
+    assert any(j.get("type") == "st_risk_budget_exhausted" for j in journal.events)
+
+
+def test_st_backfill_alimente_cache_risk_inline():
+    col, conn, journal = _st_collector()
+    def fake_latest(limit=100):
+        return [{"mint": "STC1", "name": "A", "symbol": "A", "creator": "c", "timestamp": 1000.0,
+                 "pool": "pump", "txType": "create", "source": "solanatracker_backfill",
+                 "st_risk": {"score": 8.0, "flags": ["dev dump"]}}]
+    col.st_client.latest_pumpfun_events = fake_latest
+    n = col._backfill_solanatracker(2000.0)
+    assert n == 1
+    assert col._st_risk_cache["STC1"]["score"] == 8.0
+
+
 def test_st_latest_schema_reel_pools_au_niveau_item(monkeypatch):
     # schéma RÉEL observé sur /tokens/latest : pools/risk au niveau item (pas dans token),
     # description "Pump AMM" dans token

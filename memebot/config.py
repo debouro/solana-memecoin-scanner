@@ -66,6 +66,13 @@ class Settings:
     telegram_bot_token: str = _env_str("TELEGRAM_BOT_TOKEN")
     # Solana Tracker Data API (gratuit 2500 req/mo) : filet de découverte des nouveaux coins pump.fun
     solanatracker_api_key: str = _env_str("SOLANATRACKER_API_KEY", "")
+    # Garde-fou budgétaire : on ne dépasse JAMAIS le quota mensuel.
+    # backfill = 1 req/20 min (~2160/mo) -> réserve dédiée ; le reste sert aux appels
+    # /tokens/{mint} de fallback à la décision (le risk inline du backfill est gratuit).
+    solanatracker_monthly_budget: int = _env_int("SOLANATRACKER_MONTHLY_BUDGET", 2500)
+    solanatracker_backfill_reserve: int = _env_int("SOLANATRACKER_BACKFILL_RESERVE", 2200)
+    # TTL du cache de risk inline (sait que /tokens/latest tourne toutes les 20 min max)
+    st_risk_cache_ttl_s: float = _env_float("ST_RISK_CACHE_TTL_S", 1800.0)
     # Supergroup Moonpool : alertes postées dans le sujet dédié (0 = désactivé -> privé owner)
     tg_group_id: int = _env_int("TG_GROUP_ID", 0)
     tg_alerts_topic_id: int = _env_int("TG_ALERTS_TOPIC_ID", 0)

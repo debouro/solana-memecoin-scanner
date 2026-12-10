@@ -216,7 +216,9 @@ class Collector:
         if st_key:
             from .sources.solanatracker import SolanaTrackerClient
             self.st_client = SolanaTrackerClient(st_key, timeout_s=settings.request_timeout_s)
+            self.st_client.on_request = self._st_count_request  # comptage budget mensuel (kind passé par le client)
         self._st_last = 0.0
+        self._st_risk_cache = {}  # mint -> {"score":…, "flags": […], "ts":…} (risk inline gratuit)
         self.trackers: dict = {}
         self.gap_detector = GapDetector(settings.gap_threshold_s)
         last_activity = db.last_activity_ts(conn)
@@ -656,17 +658,17 @@ class Collector:
             rugcheck = fetch_summary(mint, timeout_s=self.s.request_timeout_s)
         except Exception as exc:
             self.journal.append({"type": "enrich_error", "mint": mint, "field": "rugcheck", "error": str(exc), "ts": ts})
-        # Solana Tracker risk (même plan gratuit, 1 req/décision) -> signaux st_risk_*
+        # Solana Tracker risk -> signaux st_risk_* (cache inline gratuit d'abord, appel
+        # /tokens/{mint} en fallback UNIQUEMENT si budget mensuel restant > 0)
         if self.st_client is not None:
-            try:
-                risk = self.st_client.token_risk(mint)
+            risk, src = self._st_get_risk(mint, ts)
+            if risk:
                 if risk.get("score") is not None:
                     db.insert_signal(self.conn, mint, ts, "st_risk_score", risk["score"])
                 if risk.get("flags"):
                     db.insert_signal(self.conn, mint, ts, "st_risk_flags", float(len(risk["flags"])))
                     db.set_meta(self.conn, f"st_risk_flags_{mint}", ";".join(risk["flags"])[:500])
-            except Exception as exc:
-                self.journal.append({"type": "enrich_error", "mint": mint, "field": "st_risk", "error": str(exc)[:200], "ts": ts})
+                db.insert_signal(self.conn, mint, ts, "st_risk_source", {"inline_fresh": 1.0, "api": 2.0, "inline_stale": 3.0}.get(src, 0.0))
         return fees, dust, mint_auth, freeze_auth, chain, rugcheck
 
     def _trade_signals_at_decision(self, mint, creator, ts, created_at) -> dict:
@@ -1204,6 +1206,70 @@ class Collector:
             self.journal.append({"type": "post_migration_error", "error": str(exc), "ts": ts})
         self._cycle += 1
 
+    # ---- budget Solana Tracker (quota mensuel, ex. 2500 req/mo gratuit) ----
+    def _st_month_key(self, ts: float) -> str:
+        import datetime
+        return "st_req_" + datetime.datetime.utcfromtimestamp(ts).strftime("%Y-%m")
+
+    def _st_count_request(self, kind: str = "risk") -> None:
+        """Incrémente les compteurs de requêtes ST du mois en cours (persistés en meta) :
+        total (hard cap = budget mensuel, JAMAIS dépassé) + part 'risk' (cap mou =
+        budget - réserve backfill, pour laisser le filet prioritaire passer)."""
+        key = self._st_month_key(time.time())
+        try:
+            cur = int(db.get_meta(self.conn, key) or 0)
+            db.set_meta(self.conn, key, cur + 1)
+            if kind == "risk":
+                rkey = key + "_risk"
+                db.set_meta(self.conn, rkey, int(db.get_meta(self.conn, rkey) or 0) + 1)
+        except Exception:
+            pass
+
+    def _st_risk_budget_left(self, ts: float) -> int:
+        """Requêtes /tokens/{mint} restantes ce mois-ci : jamais plus que le budget total,
+        et au-delà de (budget - réserve backfill) on arrête le risk payant pour protéger
+        le filet (qui, lui, n'est jamais bloqué)."""
+        budget = int(getattr(self.s, "solanatracker_monthly_budget", 2500))
+        reserve = int(getattr(self.s, "solanatracker_backfill_reserve", 2200))
+        key = self._st_month_key(time.time())  # même base horaire que le compteur
+        try:
+            used = int(db.get_meta(self.conn, key) or 0)
+            used_risk = int(db.get_meta(self.conn, key + "_risk") or 0)
+        except Exception:
+            used = used_risk = 0
+        hard_left = max(0, budget - used)              # plafond absolu (protection backfill)
+        soft_left = max(0, (budget - reserve) - used_risk)  # plafond mou pour le risk payant
+        return min(hard_left, soft_left)
+
+    def _st_get_risk(self, mint: str, ts: float):
+        """Risk ST pour une décision, SANS dépasser le budget mensuel :
+        1. cache inline (risk reçu gratuitement via /tokens/latest) si frais ;
+        2. sinon appel /tokens/{mint} si budget restant > 0 ;
+        3. sinon cache inline périmé en dernier recours ; 4. sinon None (jamais bloquant)."""
+        ttl = float(getattr(self.s, "st_risk_cache_ttl_s", 1800.0))
+        cached = self._st_risk_cache.get(mint)
+        if cached and ts - cached.get("ts", 0) <= ttl:
+            return cached, "inline_fresh"
+        if self._st_risk_budget_left(ts) > 0:
+            try:
+                risk = self.st_client.token_risk(mint)
+                if risk.get("score") is not None or risk.get("flags"):
+                    entry = {"score": risk.get("score"), "flags": risk.get("flags") or [], "ts": ts}
+                    self._st_risk_cache[mint] = entry
+                    return entry, "api"
+                return risk, "api"
+            except Exception as exc:
+                self.journal.append({"type": "enrich_error", "mint": mint, "field": "st_risk",
+                                     "error": str(exc)[:200], "ts": ts})
+                if cached:
+                    return cached, "inline_stale"
+                return None, "error"
+        # budget épuisé -> pas d'appel payant, on prend le cache même périmé
+        self.journal.append({"type": "st_risk_budget_exhausted", "mint": mint, "ts": ts})
+        if cached:
+            return cached, "inline_stale"
+        return None, "budget_exhausted"
+
     def _backfill_solanatracker(self, ts: float) -> int:
         """Filet Solana Tracker (gratuit 2500 req/mo) : 1 appel / 20 min max, rattrape les
         créations pump.fun manquées par le WS throttlé. Source 'solanatracker_backfill' :
@@ -1222,6 +1288,11 @@ class Collector:
                                  "markers": self.st_client.last_stats.get("markers", [])[:20],
                                  "ts": ts})
             for ev in events:
+                # risk inline reçu gratuitement avec le backfill -> cache pour les décisions
+                r = ev.get("st_risk") or {}
+                if r.get("score") is not None or r.get("flags"):
+                    self._st_risk_cache[ev["mint"]] = {"score": r.get("score"),
+                                                       "flags": r.get("flags") or [], "ts": ts}
                 if ev.get("pool") and ev["pool"] != "pump":
                     continue
                 if self.conn.execute("SELECT 1 FROM coins WHERE mint=?", (ev["mint"],)).fetchone():

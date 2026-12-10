@@ -60,22 +60,58 @@ def _looks_pumpfun(tok: dict) -> bool:
     return mint.lower().endswith("pump")
 
 
+def _parse_risk_payload(d) -> dict:
+    """Parse un payload risk ST -> {'score': float|None, 'flags': [str]}.
+    Tolérant : nombre brut, {'score':..}, {'riskScore':..}, {'risk': {'score':.., 'risks':[...]}}..."""
+    if d is None:
+        return {"score": None, "flags": []}
+    if isinstance(d, (int, float)):
+        return {"score": float(d), "flags": []}
+    if not isinstance(d, dict):
+        return {"score": None, "flags": []}
+    score = d.get("score", d.get("riskScore", d.get("risk_score")))
+    if score is None and isinstance(d.get("risk"), dict):
+        score = d["risk"].get("score", d["risk"].get("riskScore"))
+    if score is None and isinstance(d.get("risk"), (int, float)):
+        score = d["risk"]
+    flags = d.get("flags") or d.get("riskFlags") or d.get("risk_flags") or d.get("risks") or d.get("risks_list") or []
+    if isinstance(flags, dict):
+        flags = flags.get("flags") or flags.get("risks") or []
+    if isinstance(d.get("risk"), dict):
+        rf = d["risk"].get("risks") or d["risk"].get("flags") or []
+        if rf and not flags:
+            flags = rf
+    return {"score": float(score) if score is not None else None,
+            "flags": [str(f)[:120] for f in flags][:8]}
+
+
 class SolanaTrackerClient:
     def __init__(self, api_key: str, timeout_s: float = 15.0, session=None):
         self.api_key = api_key
         self.timeout = timeout_s
         self.session = session or requests.Session()
         self.last_stats = {"items": 0, "matched": 0, "markers": []}
+        self.on_request = None  # callback appelé après chaque requête HTTP (comptage budget)
+
+    def _get(self, url: str, params=None, kind: str = "risk") -> "requests.Response":
+        r = self.session.get(url, params=params, headers={"x-api-key": self.api_key},
+                             timeout=self.timeout)
+        if self.on_request is not None:
+            try:
+                self.on_request(kind)
+            except TypeError:
+                try:
+                    self.on_request()
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        r.raise_for_status()
+        return r
 
     def latest_pumpfun_events(self, limit: int = 100) -> list:
         """Derniers tokens, filtrés sur le launchpad pump.fun -> events format handle_new_token."""
-        r = self.session.get(
-            f"{BASE}/tokens/latest",
-            params={"limit": min(limit, 100)},
-            headers={"x-api-key": self.api_key},
-            timeout=self.timeout,
-        )
-        r.raise_for_status()
+        r = self._get(f"{BASE}/tokens/latest", params={"limit": min(limit, 100)}, kind="backfill")
         data = r.json()
         items = data if isinstance(data, list) else (data.get("tokens") or data.get("data") or [])
         out = []
@@ -112,6 +148,8 @@ class SolanaTrackerClient:
                     tok.get("is_mayhem_mode")
                     or "mayhem" in str(tok.get("curve_type") or tok.get("type") or "").lower()
                 ),
+                # risk inline gratuit (déjà payé par cet appel) -> réutilisé à la décision
+                "st_risk": _parse_risk_payload(it.get("risk") if isinstance(it, dict) else None),
             })
         self.last_stats = {
             "items": len(items),
@@ -123,17 +161,10 @@ class SolanaTrackerClient:
     def token_risk(self, mint: str) -> dict:
         """GET /tokens/{mint} -> {'score': 0-10 (higher=riskier), 'flags': [...]}.
         Même plan gratuit que /tokens/latest (x-api-key)."""
-        r = self.session.get(f"{BASE}/tokens/{mint}", headers={"x-api-key": self.api_key},
-                             timeout=self.timeout)
-        r.raise_for_status()
+        r = self._get(f"{BASE}/tokens/{mint}")
         d = r.json()
+        if isinstance(d, dict) and isinstance(d.get("risk"), (dict, int, float)):
+            return _parse_risk_payload(d["risk"])
         if isinstance(d, dict) and "token" in d and isinstance(d["token"], dict):
             d = d["token"]
-        score = d.get("riskScore", d.get("risk_score", d.get("risk", {})))
-        if isinstance(score, dict):
-            score = score.get("score")
-        flags = d.get("riskFlags") or d.get("risk_flags") or d.get("risks") or []
-        if isinstance(flags, dict):
-            flags = flags.get("flags") or []
-        return {"score": float(score) if score is not None else None,
-                "flags": [str(f)[:120] for f in flags][:8]}
+        return _parse_risk_payload(d)
