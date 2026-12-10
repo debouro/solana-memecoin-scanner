@@ -1616,7 +1616,7 @@ class Collector:
             except asyncio.TimeoutError:  # connexion zombie (ouverte mais muette) : reconnexion forcée
                 self.journal.append({"type": "ws_read_timeout", "stream": "tokens", "ts": time.time()})
                 await asyncio.sleep(backoff)
-                backoff = next_backoff(backoff)
+                backoff = next_backoff(backoff, max_backoff=10.0)  # découverte critique : trou WS max 10 s
             except Exception as exc:  # connexion tombée : on note le trou et on reconnecte
                 self.journal.append({
                     "type": "ws_error",
@@ -1625,7 +1625,7 @@ class Collector:
                     "ts": time.time(),
                 })
                 await asyncio.sleep(backoff)
-                backoff = next_backoff(backoff)
+                backoff = next_backoff(backoff, max_backoff=10.0)  # découverte critique : trou WS max 10 s
 
     async def _ws_trade_loop(self) -> None:
         """Flux trades sur une connexion dédiée : volume élevé, ne doit pas faire tomber le flux tokens.
@@ -1689,7 +1689,7 @@ class Collector:
                     pending.clear()
                 self.journal.append({"type": "ws_read_timeout", "stream": "trades", "ts": time.time()})
                 await asyncio.sleep(backoff)
-                backoff = next_backoff(backoff)
+                backoff = next_backoff(backoff, max_backoff=10.0)  # découverte critique : trou WS max 10 s
             except Exception as exc:
                 if pending:
                     n_trades += self._flush_trades(pending)
@@ -1701,7 +1701,7 @@ class Collector:
                     "ts": time.time(),
                 })
                 await asyncio.sleep(backoff)
-                backoff = next_backoff(backoff)
+                backoff = next_backoff(backoff, max_backoff=10.0)  # découverte critique : trou WS max 10 s
         flusher.cancel()  # la boucle principale ne sort que sur STOP
 
     async def _poll_loop(self) -> None:
