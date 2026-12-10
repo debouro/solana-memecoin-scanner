@@ -219,6 +219,7 @@ class Collector:
             self.st_client.on_request = self._st_count_request  # comptage budget mensuel (kind passé par le client)
         self._st_last = 0.0
         self._st_risk_cache = {}  # mint -> {"score":…, "flags": […], "ts":…} (risk inline gratuit)
+        self._last_backfill_err_log = 0.0  # rate-limit du journal backfill_error (1/10 min max)
         self.trackers: dict = {}
         self.gap_detector = GapDetector(settings.gap_threshold_s)
         last_activity = db.last_activity_ts(conn)
@@ -1333,9 +1334,9 @@ class Collector:
                 if min(e["timestamp"] for e in events) < ts - window:
                     break  # tri DESC : les pages suivantes seront encore plus vieilles
         except Exception as exc:
-            # API pump.fun down (530/404) : on journalise mais on NE BLOQUE PAS le filet
-            # Solana Tracker qui tourne juste après (toujours exécuté).
-            self.journal.append({"type": "backfill_error", "error": str(exc)[:200], "ts": ts})
+            # API pump.fun down (530/404) : on journalise (rate-limité) mais on NE BLOQUE PAS
+            # le filet Solana Tracker qui tourne juste après (toujours exécuté).
+            self._log_backfill_error(exc, ts)
         # Filet de secours : tokens boostés DexScreener (l'API pump.fun peut bloquer une IP datacenter
         # en 530/502). created_at = 1ère observation (pas de timestamp dispo) -> point de décision tardif mais honnête.
         if getattr(self.s, "new_token_backfill_boosts", True) and self.dexscreener is not None:
@@ -1363,6 +1364,12 @@ class Collector:
         n += self._backfill_solanatracker(ts)
         return n
 
+    def _log_backfill_error(self, exc: Exception, ts: float) -> None:
+        """Journalise backfill_error au max 1 fois / 10 min (évite le spam quand l'API est down)."""
+        if ts - self._last_backfill_err_log >= 600.0:
+            self._last_backfill_err_log = ts
+            self.journal.append({"type": "backfill_error", "error": str(exc)[:200], "ts": ts})
+
     async def _backfill_loop(self) -> None:
         """Backfill HTTP des nouveaux coins en tâche à part : ne bloque JAMAIS le cycle de polling."""
         interval = getattr(self.s, "new_token_backfill_interval_s", 60.0)
@@ -1374,7 +1381,7 @@ class Collector:
                 await asyncio.to_thread(self.backfill_new_tokens, time.time())
                 self._api_last_ok_ts = time.time()  # l'API a répondu (JSON valide)
             except Exception as exc:  # API down : on journalise, on réessaiera au prochain cycle
-                self.journal.append({"type": "backfill_error", "error": str(exc), "ts": time.time()})
+                self._log_backfill_error(exc, time.time())
             self._check_api_health(time.time())
 
     TRADE_COINS_PER_CYCLE = 15  # backfill ciblé (coins > 6k$) : budget crédits RPC (Helius 1M/mois)

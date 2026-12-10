@@ -105,8 +105,10 @@ class Settings:
         if u.strip()
     )
     # Backfill HTTP des nouveaux coins via l'API frontend de pump.fun : rattrape les créations
-    # manquées pendant une panne du WS PumpPortal (HTTP 502). NEW_TOKEN_BACKFILL=0 pour désactiver.
-    new_token_backfill_enabled: bool = _env_bool("NEW_TOKEN_BACKFILL", True)
+    # manquées pendant une panne du WS PumpPortal. DÉSACTIVÉ par défaut depuis déc. 2026 :
+    # l'API frontend pump.fun est morte (530/404) depuis +1 semaine, le filet Solana Tracker
+    # fait le discovery à la place. NEW_TOKEN_BACKFILL=1 pour réactiver (test périodique).
+    new_token_backfill_enabled: bool = _env_bool("NEW_TOKEN_BACKFILL", False)
     new_token_backfill_interval_s: float = _env_float("NEW_TOKEN_BACKFILL_INTERVAL_S", 60.0)
     new_token_backfill_window_s: float = _env_float("NEW_TOKEN_BACKFILL_WINDOW_S", 7200.0)
     new_token_backfill_limit: int = _env_int("NEW_TOKEN_BACKFILL_LIMIT", 100)
