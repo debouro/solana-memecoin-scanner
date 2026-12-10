@@ -48,6 +48,8 @@ RULES = [
     ("holders_chain<20", "holders_chain", 20, "lt"),
     ("dev_sold>=50%", "dev_sold_pct", 0.5, "ge"),
     ("rugcheck_score>=50", "rugcheck_score", 50, "ge"),
+    ("st_risk>=6", "st_risk_score", 6, "ge"),
+    ("st_risk>=8", "st_risk_score", 8, "ge"),
     # features "bloc de lancement" (mesure seule, pas de règle live)
     ("launch_block_buyers>=5", "launch_block_buyers", 5, "ge"),
     ("same_slot_as_dev>=2", "same_slot_as_dev", 2, "ge"),
@@ -288,7 +290,7 @@ def eval_rules(conn, tier="mcap_12000", n_boot=200, seed=42, with_reputation=Tru
             feat["dev_sold_pct"] = snap[12]
             feat["rugcheck_score"] = snap[13]
         # signaux gratuits stockés à la décision (backfill Phase 2.4)
-        for sname in ("sigs_total", "launch_burst", "launch_block_share", "launch_block_buyers", "same_slot_as_dev"):
+        for sname in ("sigs_total", "launch_burst", "launch_block_share", "launch_block_buyers", "same_slot_as_dev", "st_risk_score"):
             srow = conn.execute(
                 "SELECT value FROM signals WHERE mint=? AND name=? ORDER BY as_of DESC LIMIT 1",
                 (mint, sname),
@@ -418,7 +420,7 @@ def manual_label_report(conn, tier="mcap_12000", n_boot=200, seed=42) -> dict:
                          "top10_weight": snap[4], "creator_share": snap[5],
                          "velocity_usd_min": snap[6], "time_to_threshold_s": snap[7],
                          "holders_chain": snap[8], "dev_sold_pct": snap[9], "rugcheck_score": snap[10]})
-        for sname in ("sigs_total", "launch_burst", "launch_block_share", "launch_block_buyers", "same_slot_as_dev"):
+        for sname in ("sigs_total", "launch_burst", "launch_block_share", "launch_block_buyers", "same_slot_as_dev", "st_risk_score"):
             srow = conn.execute("SELECT value FROM signals WHERE mint=? AND name=? ORDER BY as_of DESC LIMIT 1",
                                 (mint, sname)).fetchone()
             if srow and srow[0] is not None:

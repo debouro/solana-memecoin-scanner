@@ -56,3 +56,21 @@ class SolanaTrackerClient:
                 ),
             })
         return out
+
+    def token_risk(self, mint: str) -> dict:
+        """GET /tokens/{mint} -> {'score': 0-10 (higher=riskier), 'flags': [...]}.
+        Même plan gratuit que /tokens/latest (x-api-key)."""
+        r = self.session.get(f"{BASE}/tokens/{mint}", headers={"x-api-key": self.api_key},
+                             timeout=self.timeout)
+        r.raise_for_status()
+        d = r.json()
+        if isinstance(d, dict) and "token" in d and isinstance(d["token"], dict):
+            d = d["token"]
+        score = d.get("riskScore", d.get("risk_score", d.get("risk", {})))
+        if isinstance(score, dict):
+            score = score.get("score")
+        flags = d.get("riskFlags") or d.get("risk_flags") or d.get("risks") or []
+        if isinstance(flags, dict):
+            flags = flags.get("flags") or []
+        return {"score": float(score) if score is not None else None,
+                "flags": [str(f)[:120] for f in flags][:8]}

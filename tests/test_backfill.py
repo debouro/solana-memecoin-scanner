@@ -316,3 +316,16 @@ class TestSolanaTrackerBackfill(unittest.TestCase):
         # rate-limit : 2e appel dans la même fenêtre -> 0
         assert col._backfill_solanatracker(2100.0) == 0
         assert len(calls) == 1
+
+
+def test_st_token_risk_parsing(monkeypatch):
+    from memebot.sources.solanatracker import SolanaTrackerClient
+    c = SolanaTrackerClient("k")
+    class R:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"token": {"riskScore": 7.5, "riskFlags": ["LP not burned", "mint auth active"]}}
+    monkeypatch.setattr(c.session, "get", lambda *a, **k: R())
+    out = c.token_risk("MINT")
+    assert out["score"] == 7.5
+    assert out["flags"] == ["LP not burned", "mint auth active"]

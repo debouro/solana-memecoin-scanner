@@ -656,6 +656,17 @@ class Collector:
             rugcheck = fetch_summary(mint, timeout_s=self.s.request_timeout_s)
         except Exception as exc:
             self.journal.append({"type": "enrich_error", "mint": mint, "field": "rugcheck", "error": str(exc), "ts": ts})
+        # Solana Tracker risk (même plan gratuit, 1 req/décision) -> signaux st_risk_*
+        if self.st_client is not None:
+            try:
+                risk = self.st_client.token_risk(mint)
+                if risk.get("score") is not None:
+                    db.insert_signal(self.conn, mint, ts, "st_risk_score", risk["score"])
+                if risk.get("flags"):
+                    db.insert_signal(self.conn, mint, ts, "st_risk_flags", float(len(risk["flags"])))
+                    db.set_meta(self.conn, f"st_risk_flags_{mint}", ";".join(risk["flags"])[:500])
+            except Exception as exc:
+                self.journal.append({"type": "enrich_error", "mint": mint, "field": "st_risk", "error": str(exc)[:200], "ts": ts})
         return fees, dust, mint_auth, freeze_auth, chain, rugcheck
 
     def _trade_signals_at_decision(self, mint, creator, ts, created_at) -> dict:
