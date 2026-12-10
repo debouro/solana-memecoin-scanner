@@ -1215,13 +1215,20 @@ class Collector:
         self._st_last = ts
         n = 0
         try:
-            for ev in self.st_client.latest_pumpfun_events(limit=100):
+            events = self.st_client.latest_pumpfun_events(limit=100)
+            self.journal.append({"type": "st_backfill_debug",
+                                 "items": self.st_client.last_stats.get("items", 0),
+                                 "matched": self.st_client.last_stats.get("matched", 0),
+                                 "markers": self.st_client.last_stats.get("markers", [])[:20],
+                                 "ts": ts})
+            for ev in events:
                 if ev.get("pool") and ev["pool"] != "pump":
                     continue
                 if self.conn.execute("SELECT 1 FROM coins WHERE mint=?", (ev["mint"],)).fetchone():
                     continue
                 self.handle_new_token(ev)
                 n += 1
+            self.journal.append({"type": "st_backfill_ok", "events": len(events), "inserted": n, "ts": ts})
         except Exception as exc:
             self.journal.append({"type": "st_backfill_error", "error": str(exc)[:200], "ts": ts})
         return n

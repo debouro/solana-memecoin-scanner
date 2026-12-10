@@ -350,3 +350,55 @@ def test_st_latest_real_schema(monkeypatch):
     assert len(evs) == 1 and evs[0]["mint"] == "M1"
     assert evs[0]["traderPublicKey"] == "c1"
     assert evs[0]["timestamp"] == 1_800_000_000.0
+
+
+def test_st_pump_filter_variantes_markers():
+    from memebot.sources.solanatracker import _looks_pumpfun
+    assert _looks_pumpfun({"market": "pump.fun"})
+    assert _looks_pumpfun({"launchpad": "PumpFun"})
+    assert _looks_pumpfun({"pools": [{"market": "pumpswap"}]})
+    assert _looks_pumpfun({"pools": [{"name": "Pump.fun SOL/USDC"}]})
+    assert _looks_pumpfun({"pools": [{"id": "abc-pumpfun-pool"}]})
+    assert _looks_pumpfun({"pools": [{"nested": {"deep": "x-pump-y"}}]})  # fallback récursif
+    assert not _looks_pumpfun({"pools": [{"market": "raydium"}]})
+    assert not _looks_pumpfun({"market": "jupiter"})
+    assert not _looks_pumpfun({})  # aucun marker -> exclu (évite de polluer avec tous les tokens Solana)
+
+
+def test_st_latest_stats_markers_debug(monkeypatch):
+    from memebot.sources.solanatracker import SolanaTrackerClient
+    c = SolanaTrackerClient("k")
+    class R:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self):
+            return [{"token": {"mint": "M1", "creation": {"creator": "c", "timestamp": 1_800_000_000_000},
+                               "pools": [{"market": "pumpfun"}]}},
+                    {"token": {"mint": "M2", "creation": {"creator": "c", "timestamp": 1_800_000_000_000},
+                               "pools": [{"market": "raydium"}]}}]
+    monkeypatch.setattr(c.session, "get", lambda *a, **k: R())
+    evs = c.latest_pumpfun_events()
+    assert len(evs) == 1
+    assert c.last_stats["items"] == 2
+    assert c.last_stats["matched"] == 1
+    assert "pumpfun" in c.last_stats["markers"] and "raydium" in c.last_stats["markers"]
+
+
+def test_st_backfill_journalise_debug_stats():
+    from tests.test_collector import make_collector, FakeDex
+    from memebot.sources.solanatracker import SolanaTrackerClient
+    col, conn, journal = make_collector(FakeDex({}))
+    col.st_client = SolanaTrackerClient("k")
+    col._st_last = 0.0
+    def fake_latest(limit=100):
+        col.st_client.last_stats = {"items": 50, "matched": 12, "markers": ["pumpfun", "raydium"]}
+        return [{"mint": "STDBG1", "name": "A", "symbol": "A", "creator": "c",
+                 "timestamp": 1000.0, "pool": "pump", "txType": "create", "source": "solanatracker_backfill"}]
+    col.st_client.latest_pumpfun_events = fake_latest
+    n = col._backfill_solanatracker(2000.0)
+    assert n == 1
+    dbg = [j for j in journal.events if j.get("type") == "st_backfill_debug"]
+    ok = [j for j in journal.events if j.get("type") == "st_backfill_ok"]
+    assert dbg and dbg[0]["items"] == 50 and dbg[0]["matched"] == 12
+    assert "pumpfun" in dbg[0]["markers"]
+    assert ok and ok[0]["inserted"] == 1

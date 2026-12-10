@@ -13,11 +13,53 @@ import requests
 BASE = "https://data.solanatracker.io"
 
 
+def _pump_markers(tok: dict) -> list:
+    """Toutes les chaînes candidates indiquant le launchpad (token + pools)."""
+    markers = []
+    for k in ("market", "launchpad", "pool", "dex", "type", "curve_type", "source"):
+        v = tok.get(k)
+        if isinstance(v, str) and v:
+            markers.append(v)
+    pools = tok.get("pools") or []
+    if isinstance(pools, list):
+        for p in pools:
+            if not isinstance(p, dict):
+                continue
+            for k in ("market", "pool", "dex", "name", "type", "source", "id"):
+                v = p.get(k)
+                if isinstance(v, str) and v:
+                    markers.append(v)
+    return markers
+
+
+def _looks_pumpfun(tok: dict) -> bool:
+    """True si un marker contient 'pump' (pumpfun, pump.fun, pumpswap...).
+    Fallback : scan récursif borné des valeurs string de 'pools'."""
+    for m in _pump_markers(tok):
+        if "pump" in m.lower():
+            return True
+    pools = tok.get("pools")
+    stack = [pools] if isinstance(pools, (list, dict)) else []
+    seen = 0
+    while stack and seen < 200:
+        node = stack.pop()
+        seen += 1
+        if isinstance(node, str):
+            if "pump" in node.lower():
+                return True
+        elif isinstance(node, dict):
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return False
+
+
 class SolanaTrackerClient:
     def __init__(self, api_key: str, timeout_s: float = 15.0, session=None):
         self.api_key = api_key
         self.timeout = timeout_s
         self.session = session or requests.Session()
+        self.last_stats = {"items": 0, "matched": 0, "markers": []}
 
     def latest_pumpfun_events(self, limit: int = 100) -> list:
         """Derniers tokens, filtrés sur le launchpad pump.fun -> events format handle_new_token."""
@@ -31,6 +73,7 @@ class SolanaTrackerClient:
         data = r.json()
         items = data if isinstance(data, list) else (data.get("tokens") or data.get("data") or [])
         out = []
+        markers_seen = set()
         for it in items:
             # schéma observé : [{"token": {"mint": ..., "creation": {"creator": ..., "timestamp": ...},
             #                                "pools": [{"market": "pumpfun"...}], ...}}]
@@ -38,11 +81,9 @@ class SolanaTrackerClient:
             mint = tok.get("mint") or tok.get("address")
             if not mint:
                 continue
-            pools = tok.get("pools") or []
-            market = str(tok.get("market") or tok.get("launchpad") or "").lower()
-            if not market:
-                market = " ".join(str(p.get("market") or p.get("pool") or p.get("dex") or "") for p in pools).lower()
-            if "pump" not in market:
+            markers = _pump_markers(tok)
+            markers_seen.update(m.lower() for m in markers)
+            if not _looks_pumpfun(tok):
                 continue
             creation = tok.get("creation") or {}
             ts = creation.get("timestamp") or tok.get("created_timestamp") or tok.get("createdAt") or 0
@@ -62,6 +103,11 @@ class SolanaTrackerClient:
                     or "mayhem" in str(tok.get("curve_type") or tok.get("type") or "").lower()
                 ),
             })
+        self.last_stats = {
+            "items": len(items),
+            "matched": len(out),
+            "markers": sorted(markers_seen)[:20],
+        }
         return out
 
     def token_risk(self, mint: str) -> dict:
