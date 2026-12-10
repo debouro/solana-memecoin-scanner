@@ -16,7 +16,7 @@ BASE = "https://data.solanatracker.io"
 def _pump_markers(tok: dict) -> list:
     """Toutes les chaînes candidates indiquant le launchpad (token + pools)."""
     markers = []
-    for k in ("market", "launchpad", "pool", "dex", "type", "curve_type", "source"):
+    for k in ("market", "launchpad", "pool", "dex", "type", "curve_type", "source", "description"):
         v = tok.get(k)
         if isinstance(v, str) and v:
             markers.append(v)
@@ -81,15 +81,19 @@ class SolanaTrackerClient:
         out = []
         markers_seen = set()
         for it in items:
-            # schéma observé : [{"token": {"mint": ..., "creation": {"creator": ..., "timestamp": ...},
-            #                                "pools": [{"market": "pumpfun"...}], ...}}]
+            # schéma réel observé : [{"token": {"mint": ..., "name": ..., "description": "Pump AMM",
+            #                                  "creation": {"creator": ..., "created_tx": ...}},
+            #                         "pools": [...], "risk": {...}, "events": ..., ...}]
+            # -> pools/risk sont au NIVEAU ITEM, pas dans token. On merge pour la détection.
             tok = it.get("token") if isinstance(it.get("token"), dict) else it
+            merged = dict(it) if isinstance(it, dict) else {}
+            merged.update(tok)
             mint = tok.get("mint") or tok.get("address")
             if not mint:
                 continue
-            markers = _pump_markers(tok)
+            markers = _pump_markers(merged)
             markers_seen.update(m.lower() for m in markers)
-            if not _looks_pumpfun(tok):
+            if not _looks_pumpfun(merged):
                 continue
             creation = tok.get("creation") or {}
             ts = creation.get("timestamp") or tok.get("created_timestamp") or tok.get("createdAt") or 0

@@ -370,6 +370,32 @@ def test_st_pump_filter_variantes_markers():
     assert not _looks_pumpfun({"mint": "pumper123"})  # 'pump' au milieu ne compte pas
 
 
+def test_st_latest_schema_reel_pools_au_niveau_item(monkeypatch):
+    # schéma RÉEL observé sur /tokens/latest : pools/risk au niveau item (pas dans token),
+    # description "Pump AMM" dans token
+    from memebot.sources.solanatracker import SolanaTrackerClient
+    c = SolanaTrackerClient("k")
+    class R:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self):
+            return [
+                {"token": {"name": "Quantum Pepe", "symbol": "QEPE", "mint": "AAspYspump",
+                           "description": "Pump AMM",
+                           "creation": {"creator": "c1", "created_tx": "tx1"}},
+                 "pools": [{"market": "pumpfun"}], "risk": {"score": 3}, "events": {}, "buys": 5},
+                {"token": {"name": "Other", "symbol": "OTH", "mint": "BBBraydium1",
+                           "description": "Raydium pool",
+                           "creation": {"creator": "c2", "created_tx": "tx2"}},
+                 "pools": [{"market": "raydium"}], "risk": {"score": 1}},
+            ]
+    monkeypatch.setattr(c.session, "get", lambda *a, **k: R())
+    evs = c.latest_pumpfun_events()
+    assert len(evs) == 1 and evs[0]["mint"] == "AAspYspump"
+    assert evs[0]["traderPublicKey"] == "c1"
+    assert c.last_stats["items"] == 2 and c.last_stats["matched"] == 1
+
+
 def test_st_latest_filtre_suffixe_pump_quand_pools_null(monkeypatch):
     # payload réel observé : pools=null, market=None, seul le suffixe du mint indique pump.fun
     from memebot.sources.solanatracker import SolanaTrackerClient
