@@ -163,13 +163,14 @@ def has_table(conn: sqlite3.Connection, name: str) -> bool:
     ).fetchone() is not None
 
 
-def connect(path: str | Path) -> sqlite3.Connection:
+def connect(path: str | Path, init: bool = True) -> sqlite3.Connection:
     # check_same_thread=False : la boucle de backfill trades tourne en thread (asyncio.to_thread) ;
     # sqlite3 est compilé en mode sérialisé (threadsafety=3), la connexion reste sûre en WAL
     conn = sqlite3.connect(str(path), check_same_thread=False)
     conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=5000")
-    init_db(conn)
+    conn.execute("PRAGMA busy_timeout=30000")  # 30 s :évite "database is locked" sous charge multi-threads
+    if init:
+        init_db(conn)
     return conn
 
 

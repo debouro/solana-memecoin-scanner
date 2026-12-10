@@ -19,7 +19,7 @@ class TestDb(unittest.TestCase):
         # ne doit pas planter en cross-thread, et doit attendre si verrouillée
         import sqlite3
         self.assertGreaterEqual(sqlite3.threadsafety, 1)
-        self.assertEqual(self.conn.execute("PRAGMA busy_timeout").fetchone()[0], 5000)
+        self.assertEqual(self.conn.execute("PRAGMA busy_timeout").fetchone()[0], 30000)
 
         def write_from_thread():
             db.set_meta(self.conn, "from_thread", 1)

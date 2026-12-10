@@ -1317,20 +1317,25 @@ class Collector:
         limit = getattr(self.s, "new_token_backfill_limit", 100)
         max_pages = getattr(self.s, "new_token_backfill_max_pages", 10)
         n = 0
-        for page in range(max_pages):
-            coins = self.pumpfun_api.latest_coins(limit=limit, offset=page * limit)
-            if not coins:
-                break
-            events = [coin_to_event(c) for c in coins]
-            for ev in events:
-                if not ev["mint"] or ev["timestamp"] < ts - window:
-                    continue  # hors fenêtre : jamais inséré en masse
-                if self.conn.execute("SELECT 1 FROM coins WHERE mint=?", (ev["mint"],)).fetchone():
-                    continue  # déjà connu (WS ou backfill précédent)
-                self.handle_new_token(ev)
-                n += 1
-            if min(e["timestamp"] for e in events) < ts - window:
-                break  # tri DESC : les pages suivantes seront encore plus vieilles
+        try:
+            for page in range(max_pages):
+                coins = self.pumpfun_api.latest_coins(limit=limit, offset=page * limit)
+                if not coins:
+                    break
+                events = [coin_to_event(c) for c in coins]
+                for ev in events:
+                    if not ev["mint"] or ev["timestamp"] < ts - window:
+                        continue  # hors fenêtre : jamais inséré en masse
+                    if self.conn.execute("SELECT 1 FROM coins WHERE mint=?", (ev["mint"],)).fetchone():
+                        continue  # déjà connu (WS ou backfill précédent)
+                    self.handle_new_token(ev)
+                    n += 1
+                if min(e["timestamp"] for e in events) < ts - window:
+                    break  # tri DESC : les pages suivantes seront encore plus vieilles
+        except Exception as exc:
+            # API pump.fun down (530/404) : on journalise mais on NE BLOQUE PAS le filet
+            # Solana Tracker qui tourne juste après (toujours exécuté).
+            self.journal.append({"type": "backfill_error", "error": str(exc)[:200], "ts": ts})
         # Filet de secours : tokens boostés DexScreener (l'API pump.fun peut bloquer une IP datacenter
         # en 530/502). created_at = 1ère observation (pas de timestamp dispo) -> point de décision tardif mais honnête.
         if getattr(self.s, "new_token_backfill_boosts", True) and self.dexscreener is not None:
@@ -1844,7 +1849,9 @@ class Collector:
             return self._shared_conn
         c = getattr(self._tls, "conn", None)
         if c is None:
-            c = db.connect(self._db_path)
+            # init=False : le schéma est déjà en place (connexion principale) — évite une
+            # prise de verrou écriture (init_db) à chaque nouveau thread -> "database is locked"
+            c = db.connect(self._db_path, init=False)
             self._tls.conn = c
         return c
 
@@ -1862,7 +1869,9 @@ class Collector:
             asyncio.create_task(self._trades_loop()),
             asyncio.create_task(self._alive_loop()),
         ]
-        if self.pumpfun_api is not None and getattr(self.s, "new_token_backfill_enabled", True):
+        backfill_on = (self.pumpfun_api is not None and getattr(self.s, "new_token_backfill_enabled", True)) \
+            or self.st_client is not None  # le filet ST tourne même si l'API pump.fun est désactivée
+        if backfill_on:
             tasks.append(asyncio.create_task(self._backfill_loop()))
         if self.logs_ws is not None:
             tasks.append(asyncio.create_task(self.logs_ws.run(lambda: self._stop.exists())))

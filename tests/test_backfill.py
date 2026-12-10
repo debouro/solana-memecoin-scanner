@@ -130,10 +130,26 @@ class TestBackfillNewTokens(unittest.TestCase):
         col = Collector(make_settings(), conn, FakeJournal(), None, None, None, None)  # pas d'API
         self.assertEqual(col.backfill_new_tokens(1_796_000_000.0), 0)
 
-    def test_erreur_api_propage_pour_etre_journalisee_par_la_boucle(self):
+    def test_erreur_api_journalisee_mais_filet_st_toujours_execute(self):
+        # l'API pump.fun est down (530/404) -> l'erreur est journalisée ET le filet
+        # Solana Tracker (appelé en dernier) DOIT quand même tourner
+        from memebot.sources.solanatracker import SolanaTrackerClient
         col, conn, journal = make_collector(FakeApi(fail=True))
-        with self.assertRaises(RuntimeError):
-            col.backfill_new_tokens(1_796_000_000.0)
+        col.st_client = SolanaTrackerClient("k")
+        col._st_last = 0.0
+        called = []
+        def fake_latest(limit=100):
+            called.append(limit)
+            col.st_client.last_stats = {"items": 10, "matched": 3, "markers": ["pumpfun"]}
+            return [{"mint": "STF1", "name": "A", "symbol": "A", "creator": "c", "timestamp": 1000.0,
+                     "pool": "pump", "txType": "create", "source": "solanatracker_backfill"}]
+        col.st_client.latest_pumpfun_events = fake_latest
+        n = col.backfill_new_tokens(1_796_000_000.0)  # ne lève PLUS despite l'API down
+        self.assertEqual(n, 1)
+        self.assertEqual(called, [100])
+        errs = [e for e in journal.events if e.get("type") == "backfill_error"]
+        self.assertEqual(len(errs), 1)
+        self.assertIsNotNone(conn.execute("SELECT 1 FROM coins WHERE mint='STF1'").fetchone())
 
 
 class TestBackfillLoop(unittest.TestCase):
