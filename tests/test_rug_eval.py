@@ -327,3 +327,28 @@ class TestGroundTruthUnknown(unittest.TestCase):
         conn.commit()
         rug, dd, _, _ = ground_truth_at(conn, "MOK", 2000.0)
         assert rug == 1 and dd >= 0.70
+
+
+class TestGroundTruthMigrated(unittest.TestCase):
+    """Coin migré : le dd se calcule sur mcap_usd (frais via DexScreener), pas sur le
+    price_usd gelé de la courbe partie."""
+
+    def test_migre_dump_mcap_detecte_comme_rug(self):
+        import sqlite3
+        from memebot import db
+        from memebot.rug_eval import ground_truth_at
+        conn = sqlite3.connect(":memory:")
+        db.init_db(conn)
+        db.insert_coin(conn, "MMIG", "M", "M", "creator1", 900.0, curve_type="standard")
+        db.set_status(conn, "MMIG", "migrated")
+        # prix courbe gelé à 1.0 (stale), mais mcap réelle s'effondre post-décision
+        db.insert_snapshot(conn, mint="MMIG", ts=1000.0, trigger="mcap_12000",
+                           mcap_usd=20000.0, price_usd=1.0, holders=None,
+                           top10_weight=None, creator_share=None)
+        db.insert_snapshot(conn, mint="MMIG", ts=1100.0, trigger="mcap_12000",
+                           mcap_usd=4000.0, price_usd=1.0, holders=None,
+                           top10_weight=None, creator_share=None)  # mcap -80%, prix gelé
+        conn.commit()
+        rug, dd, _, _ = ground_truth_at(conn, "MMIG", 1000.0)
+        assert rug == 1 and dd >= 0.70  # détecté grâce au mcap, pas manqué à cause du prix gelé
+        conn.close()

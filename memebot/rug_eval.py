@@ -106,14 +106,24 @@ def _dd(prices, t0, window):
 
 
 def ground_truth_at(conn, mint, t0):
-    """rug_true à partir de t0 (résultat uniquement) : dd 15 min ou dump créateur 10 min."""
-    prices = [(ts, p) for ts, p in conn.execute(
-        "SELECT ts, price_usd FROM snapshots WHERE mint=? AND price_usd IS NOT NULL", (mint,)
-    ).fetchall()]
-    prices += conn.execute(
-        "SELECT ts, price_usd FROM post_migration_prices WHERE mint=? AND price_usd IS NOT NULL",
-        (mint,),
-    ).fetchall()
+    """rug_true à partir de t0 (résultat uniquement) : dd 15 min ou dump créateur 10 min.
+    Série de prix : price_usd (échelle prix) pour les coins sur courbe ; pour les coins
+    MIGRÉS, mcap_usd (échelle mcap, rafraîchi via DexScreener) car price_usd y est gelé.
+    Le dd est un ratio -> invariant d'échelle, donc chaque coin utilise UNE seule échelle."""
+    crow0 = conn.execute("SELECT status FROM coins WHERE mint=?", (mint,)).fetchone()
+    status = crow0[0] if crow0 else None
+    if status == "migrated":
+        prices = [(ts, p) for ts, p in conn.execute(
+            "SELECT ts, mcap_usd FROM snapshots WHERE mint=? AND mcap_usd IS NOT NULL", (mint,)
+        ).fetchall()]
+    else:
+        prices = [(ts, p) for ts, p in conn.execute(
+            "SELECT ts, price_usd FROM snapshots WHERE mint=? AND price_usd IS NOT NULL", (mint,)
+        ).fetchall()]
+        prices += conn.execute(
+            "SELECT ts, price_usd FROM post_migration_prices WHERE mint=? AND price_usd IS NOT NULL",
+            (mint,),
+        ).fetchall()
     prices_in_window = [(ts, p) for ts, p in prices if t0 < ts <= t0 + DD_15M_S]
     if not prices_in_window:
         # PAS de données de prix post-décision (panne, blacklist, coin non sondé) :

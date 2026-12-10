@@ -1112,7 +1112,7 @@ class Collector:
         decision_label = f"mcap_{int(self.s.mcap_thresholds_usd[0])}"
         tracked_rows = self.conn.execute(
             "SELECT mint, created_at FROM coins WHERE status='active' "
-            "OR (status='rug' AND mint IN (SELECT DISTINCT mint FROM snapshots WHERE trigger=? AND ts > ?)) "
+            "OR (status IN ('rug','migrated') AND mint IN (SELECT DISTINCT mint FROM snapshots WHERE trigger=? AND ts > ?)) "
             "ORDER BY created_at",
             (decision_label, ts - 1800),
         ).fetchall()
