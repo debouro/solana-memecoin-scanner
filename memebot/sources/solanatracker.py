@@ -33,8 +33,13 @@ def _pump_markers(tok: dict) -> list:
 
 
 def _looks_pumpfun(tok: dict) -> bool:
-    """True si un marker contient 'pump' (pumpfun, pump.fun, pumpswap...).
-    Fallback : scan récursif borné des valeurs string de 'pools'."""
+    """True si le token est pump.fun. Deux signaux :
+    - un marker contient 'pump' (pumpfun, pump.fun, pumpswap...) + fallback récursif
+      borné sur les valeurs string de 'pools' ;
+    - OU le mint se termine par 'pump' (vanity suffix signature de pump.fun — dans le
+      payload /tokens/latest, pools/market sont souvent null, le suffixe est le seul
+      signal fiable). Les faux positifs éventuels n'ont pas de bonding curve pump.fun
+      et ne franchiront jamais le seuil 12k chez nous."""
     for m in _pump_markers(tok):
         if "pump" in m.lower():
             return True
@@ -51,7 +56,8 @@ def _looks_pumpfun(tok: dict) -> bool:
             stack.extend(node.values())
         elif isinstance(node, list):
             stack.extend(node)
-    return False
+    mint = str(tok.get("mint") or tok.get("address") or "")
+    return mint.lower().endswith("pump")
 
 
 class SolanaTrackerClient:

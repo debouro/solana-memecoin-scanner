@@ -363,6 +363,30 @@ def test_st_pump_filter_variantes_markers():
     assert not _looks_pumpfun({"pools": [{"market": "raydium"}]})
     assert not _looks_pumpfun({"market": "jupiter"})
     assert not _looks_pumpfun({})  # aucun marker -> exclu (évite de polluer avec tous les tokens Solana)
+    # suffixe 'pump' du mint = signature pump.fun (pools/market souvent null dans /tokens/latest)
+    assert _looks_pumpfun({"mint": "AbC123pump"})
+    assert _looks_pumpfun({"mint": "AbC123PUMP"})
+    assert not _looks_pumpfun({"mint": "AbC123bonk"})
+    assert not _looks_pumpfun({"mint": "pumper123"})  # 'pump' au milieu ne compte pas
+
+
+def test_st_latest_filtre_suffixe_pump_quand_pools_null(monkeypatch):
+    # payload réel observé : pools=null, market=None, seul le suffixe du mint indique pump.fun
+    from memebot.sources.solanatracker import SolanaTrackerClient
+    c = SolanaTrackerClient("k")
+    class R:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self):
+            return [{"token": {"name": "A", "symbol": "A", "mint": "XYZpump",
+                               "creation": {"creator": "c1", "timestamp": 1_800_000_000_000}}},
+                    {"token": {"name": "B", "symbol": "B", "mint": "ABCbonk",
+                               "creation": {"creator": "c2", "timestamp": 1_800_000_000_000}}}]
+    monkeypatch.setattr(c.session, "get", lambda *a, **k: R())
+    evs = c.latest_pumpfun_events()
+    assert len(evs) == 1 and evs[0]["mint"] == "XYZpump"
+    assert evs[0]["source"] == "solanatracker_backfill"
+    assert c.last_stats["matched"] == 1 and c.last_stats["items"] == 2
 
 
 def test_st_latest_stats_markers_debug(monkeypatch):
