@@ -64,6 +64,8 @@ class Settings:
     """Configuration lue dans les variables d'environnement (fichier .env)."""
 
     telegram_bot_token: str = _env_str("TELEGRAM_BOT_TOKEN")
+    # Solana Tracker Data API (gratuit 2500 req/mo) : filet de découverte des nouveaux coins pump.fun
+    solanatracker_api_key: str = _env_str("SOLANATRACKER_API_KEY", "")
     # Supergroup Moonpool : alertes postées dans le sujet dédié (0 = désactivé -> privé owner)
     tg_group_id: int = _env_int("TG_GROUP_ID", 0)
     tg_alerts_topic_id: int = _env_int("TG_ALERTS_TOPIC_ID", 0)

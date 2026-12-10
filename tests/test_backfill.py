@@ -291,3 +291,28 @@ class TestBoostsFallback(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSolanaTrackerBackfill(unittest.TestCase):
+    def test_st_backfill_inserts_missing_pumpfun_only(self):
+        from tests.test_collector import make_collector, FakeDex
+        from memebot.sources.solanatracker import SolanaTrackerClient
+        col, conn, journal = make_collector(FakeDex({}))
+        col.st_client = SolanaTrackerClient("k")
+        col._st_last = 0.0
+        calls = []
+        def fake_latest(limit=100):
+            calls.append(limit)
+            return [
+                {"mint": "STNEW1", "name": "A", "symbol": "A", "creator": "c", "timestamp": 1000.0, "pool": "pump", "txType": "create", "source": "solanatracker_backfill"},
+                {"mint": "NOTPUMP", "name": "B", "symbol": "B", "creator": "c", "timestamp": 1000.0, "pool": "raydium", "txType": "create", "source": "solanatracker_backfill"},
+            ]
+        col.st_client.latest_pumpfun_events = fake_latest
+        n = col._backfill_solanatracker(2000.0)
+        assert n == 1
+        row = conn.execute("SELECT source, discovered_late FROM coins WHERE mint='STNEW1'").fetchone()
+        assert row[0] == "solanatracker_backfill"
+        assert row[1] == 0  # PAS discovered_late -> éligible aux alertes
+        # rate-limit : 2e appel dans la même fenêtre -> 0
+        assert col._backfill_solanatracker(2100.0) == 0
+        assert len(calls) == 1

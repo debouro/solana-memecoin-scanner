@@ -211,6 +211,12 @@ class Collector:
         self.dexscreener = dexscreener
         self.coingecko = coingecko
         self.pumpfun_api = pumpfun_api  # backfill HTTP des nouveaux coins (panne WS PumpPortal)
+        self.st_client = None
+        st_key = getattr(settings, "solanatracker_api_key", "")
+        if st_key:
+            from .sources.solanatracker import SolanaTrackerClient
+            self.st_client = SolanaTrackerClient(st_key, timeout_s=settings.request_timeout_s)
+        self._st_last = 0.0
         self.trackers: dict = {}
         self.gap_detector = GapDetector(settings.gap_threshold_s)
         last_activity = db.last_activity_ts(conn)
@@ -1187,6 +1193,28 @@ class Collector:
             self.journal.append({"type": "post_migration_error", "error": str(exc), "ts": ts})
         self._cycle += 1
 
+    def _backfill_solanatracker(self, ts: float) -> int:
+        """Filet Solana Tracker (gratuit 2500 req/mo) : 1 appel / 20 min max, rattrape les
+        créations pump.fun manquées par le WS throttlé. Source 'solanatracker_backfill' :
+        PAS de discovered_late -> les coins restent éligibles aux alertes."""
+        if self.st_client is None:
+            return 0
+        if ts - self._st_last < 1200.0:  # 20 min entre deux appels (quota mensuel)
+            return 0
+        self._st_last = ts
+        n = 0
+        try:
+            for ev in self.st_client.latest_pumpfun_events(limit=100):
+                if ev.get("pool") and ev["pool"] != "pump":
+                    continue
+                if self.conn.execute("SELECT 1 FROM coins WHERE mint=?", (ev["mint"],)).fetchone():
+                    continue
+                self.handle_new_token(ev)
+                n += 1
+        except Exception as exc:
+            self.journal.append({"type": "st_backfill_error", "error": str(exc)[:200], "ts": ts})
+        return n
+
     def backfill_new_tokens(self, ts: float) -> int:
         """Backfill HTTP des nouveaux coins via l'API frontend de pump.fun (fenêtre glissante).
 
@@ -1195,7 +1223,7 @@ class Collector:
         ceux inconnus de la base (INSERT OR IGNORE -> idempotent, pas de doublon avec le WS).
         """
         if self.pumpfun_api is None or not getattr(self.s, "new_token_backfill_enabled", True):
-            return 0
+            return self._backfill_solanatracker(ts)
         window = getattr(self.s, "new_token_backfill_window_s", 7200.0)
         limit = getattr(self.s, "new_token_backfill_limit", 100)
         max_pages = getattr(self.s, "new_token_backfill_max_pages", 10)
@@ -1238,6 +1266,7 @@ class Collector:
                 n += 1
         if n:
             self.journal.append({"type": "backfill_new_tokens", "inserted": n, "ts": ts})
+        n += self._backfill_solanatracker(ts)
         return n
 
     async def _backfill_loop(self) -> None:
