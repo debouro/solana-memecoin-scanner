@@ -1533,3 +1533,35 @@ class TestDasHoldersChain(unittest.TestCase):
         ).fetchone()
         self.assertAlmostEqual(row[0], 9.876543208)        # SOL
         self.assertAlmostEqual(row[1], 265758513.89)        # tokens UI
+
+
+class TestMigratedGroundTruth(unittest.TestCase):
+    """Coin migré avec décision récente : resondé avec fallback DexScreener -> le tracker
+    (snapshot mcap) est mis à jour, donc la ground truth dd_15m voit le dump post-migration."""
+
+    def test_process_coin_migre_met_a_jour_tracker_via_dex(self):
+        mint = "MIG1"
+        dex = FakeDex({mint: 4000.0})  # mcap post-migration effondrée (était 20k)
+        col, conn, journal = make_collector(dex)
+        db.insert_coin(conn, mint, "M", "M", "creator1", 900.0)
+        db.set_status(conn, mint, "migrated")
+        db.insert_snapshot(conn, mint=mint, ts=1000.0, trigger="mcap_12000",
+                           mcap_usd=20000.0, price_usd=1.0, holders=None,
+                           top10_weight=None, creator_share=None)
+        col.process_coin(mint, 1100.0, None, dex_fallback=True)  # courbe partie, fallback dex
+        snap = conn.execute(
+            "SELECT mcap_usd FROM snapshots WHERE mint=? AND ts=1100.0", (mint,)).fetchone()
+        assert snap is not None and snap[0] == 4000.0
+
+    def test_poll_active_inclut_migres_recents(self):
+        mint = "MIG2"
+        col, conn, journal = make_collector(FakeDex({}))
+        db.insert_coin(conn, mint, "M", "M", "creator1", 900.0)
+        db.set_status(conn, mint, "migrated")
+        db.insert_snapshot(conn, mint=mint, ts=1_800_000_000.0, trigger="mcap_12000",
+                           mcap_usd=12000.0, price_usd=1.0, holders=None,
+                           top10_weight=None, creator_share=None)
+        import asyncio
+        asyncio.run(col.poll_active(1_800_000_100.0))  # décision il y a 100 s < 30 min -> resondé
+        # le mint doit être dans la liste trackée (sinon plus de snapshots post-décision)
+        assert mint in (col._tracked_mints or set())

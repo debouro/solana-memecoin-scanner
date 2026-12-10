@@ -397,6 +397,12 @@ class Collector:
                 for alert_id in watch.fire_due(self.conn, mint, mcap_usd, ts, self._watch_sender()):
                     self.journal.append({"type": "watch_alert_fired", "mint": mint,
                                          "alert_id": alert_id, "mcap_usd": mcap_usd, "ts": ts})
+                # met à jour le tracker + écrit les snapshots (mcap DexScreener frais), sinon
+                # la ground truth dd_15m des coins migrés reste aveugle (mcap gelé post-migration)
+                for trigger in self._tracker(mint).update(ts, mcap_usd):
+                    db.insert_snapshot(self.conn, mint=mint, ts=trigger.at_ts,
+                                       trigger=trigger.label, mcap_usd=mcap_usd, price_usd=None,
+                                       holders=None, top10_weight=None, creator_share=None)
             return
         try:
             bc = bonding.parse_bonding_curve(raw)
@@ -1111,11 +1117,14 @@ class Collector:
         # reste calculable même sur les coins qu'on a filtrés.
         decision_label = f"mcap_{int(self.s.mcap_thresholds_usd[0])}"
         tracked_rows = self.conn.execute(
-            "SELECT mint, created_at FROM coins WHERE status='active' "
+            "SELECT mint, created_at, status FROM coins WHERE status='active' "
             "OR (status IN ('rug','migrated') AND mint IN (SELECT DISTINCT mint FROM snapshots WHERE trigger=? AND ts > ?)) "
             "ORDER BY created_at",
             (decision_label, ts - 1800),
         ).fetchall()
+        # coins migrés avec décision récente : dex_fallback=True -> mcap DexScreener frais
+        # chaque cycle -> la ground truth dd_15m voit le vrai dump post-migration
+        migrated_recent = {r[0] for r in tracked_rows if r[2] == "migrated"}
         # coins blacklistés (20+ erreurs poll « bad parameter » : courbe invalide/inconnue)
         tracked_rows = [r for r in tracked_rows
                         if db.get_meta(self.conn, f"pollskip_{r[0]}") != "1"]
@@ -1131,16 +1140,16 @@ class Collector:
         # ou déjà proches du premier seuil (dernière mcap >= 40 % du seuil) ; le reste en round-robin.
         # Avec un RPC lent, c'est ça qui garantit de ne pas rater les franchissements de 12k$.
         first_threshold = min(self.s.mcap_thresholds_usd) if self.s.mcap_thresholds_usd else 12000.0
-        created_map = dict(tracked_rows)
+        created_map = {r[0]: r[1] for r in tracked_rows}  # mint -> created_at (rows = mint, created_at, status)
         near = {m for m in tracked if (self._last_mcap.get(m) or 0.0) >= 0.4 * first_threshold}
         # jeunes d'abord, plafonnés : sinon au début tout est "récent" et le cycle ralentit (>60 s -> faux trous)
         recent = sorted(
-            (m for m, c in tracked_rows if c and c >= ts - 7200),
+            (r[0] for r in tracked_rows if r[1] and r[1] >= ts - 7200),
             key=lambda m: created_map[m],
             reverse=True,
         )
         young = sorted(
-            (m for m, c in tracked_rows if c and c >= ts - self.YOUNG_ALWAYS_WINDOW_S),
+            (r[0] for r in tracked_rows if r[1] and r[1] >= ts - self.YOUNG_ALWAYS_WINDOW_S),
             key=lambda m: created_map[m],
             reverse=True,
         )
@@ -1151,6 +1160,7 @@ class Collector:
         self._curve_cycle += 1
         subset = (tracked[start:] + tracked[:start])[: self.CURVE_COINS_PER_CYCLE]
         watch_set = set(watch_only)
+        dex_fallback_set = migrated_recent | watch_set  # mcap DexScreener frais pour migrés récents
         self._tracked_mints = set(tracked) | watch_set
         if self.logs_ws is not None:
             # Abonnements logs par coin suivi (1 WS, plafond max_subs) : priorité aux jeunes
@@ -1213,7 +1223,7 @@ class Collector:
         # court même quand un backfill de décision (~200 getTransaction) tourne en parallèle
         for m in mints:
             if m not in failed:
-                asyncio.create_task(_one(m, curves.get(m), m in watch_set))
+                asyncio.create_task(_one(m, curves.get(m), m in dex_fallback_set))
         try:
             self.poll_post_migration(ts)
         except Exception as exc:
