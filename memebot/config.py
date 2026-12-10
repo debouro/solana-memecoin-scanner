@@ -64,6 +64,13 @@ class Settings:
     """Configuration lue dans les variables d'environnement (fichier .env)."""
 
     telegram_bot_token: str = _env_str("TELEGRAM_BOT_TOKEN")
+    # Garde-fou crédits Helius (1M/mo, cycle ex. 5 déc -> 5 janv) : plafond QUOTIDIEN de crédits
+    # estimée (getTransaction=1, getSignaturesForAddress=10, getProgramAccounts=10, etc.).
+    # Au-delà, on passe en mode éco : plus de getTransaction/getSignatures/getProgramAccounts
+    # payants (les logs WS continuent de fournir les trades gratuitement).
+    helius_daily_budget_credits: int = _env_int("HELIUS_DAILY_BUDGET", 28000)
+    # plafond de getTransaction Helius à chaque décision 12k (1 crédit/tx)
+    decision_tx_all: int = _env_int("DECISION_TX_ALL", 100)
     # Solana Tracker Data API (gratuit 2500 req/mo) : filet de découverte des nouveaux coins pump.fun
     solanatracker_api_key: str = _env_str("SOLANATRACKER_API_KEY", "")
     # Garde-fou budgétaire : on ne dépasse JAMAIS le quota mensuel.

@@ -196,6 +196,8 @@ class Collector:
     def __init__(self, settings, conn, journal, pumpportal, rpc, dexscreener, coingecko, pumpfun_api=None):
         assert_paper_mode(settings)
         self.s = settings
+        # plafond de getTransaction à la décision (crédits Helius) — env DECISION_TX_ALL
+        self.DECISION_TX_ALL = int(getattr(settings, "decision_tx_all", 100))
         # Connexion SQLite PAR THREAD (WAL le permet) : la connexion partagée entre threads
         # causait des erreurs « cannot commit »/« another row available » en live 09/12.
         # La propriété `conn` retourne la connexion du thread courant (créée à la demande).
@@ -220,6 +222,9 @@ class Collector:
         self._st_last = 0.0
         self._st_risk_cache = {}  # mint -> {"score":…, "flags": […], "ts":…} (risk inline gratuit)
         self._last_backfill_err_log = 0.0  # rate-limit du journal backfill_error (1/10 min max)
+        # suivi des crédits Helius consommés (garde-fou budgétaire quotidien)
+        self._usage_snapshot = {}
+        self._helius_cr_last_log = 0.0
         self.trackers: dict = {}
         self.gap_detector = GapDetector(settings.gap_threshold_s)
         last_activity = db.last_activity_ts(conn)
@@ -620,12 +625,18 @@ class Collector:
             # getProgramAccounts (Helius free, ~11 crédits) -> holders_chain en plus de
             # top10/creator_share. Repli : getTokenLargestAccounts (holders_chain NULL).
             from .audit_holders import chain_holder_stats, das_holder_stats
-            try:
-                chain = das_holder_stats(self.rpc, mint, creator_ch)
-                if chain.get("error"):
+            # mode éco (budget Helius du jour atteint) : on saute le getProgramAccounts (~10 crédits)
+            # et on prend directement le repli getTokenLargestAccounts (1 crédit)
+            if self._helius_budget_left(ts) > 0:
+                try:
+                    chain = das_holder_stats(self.rpc, mint, creator_ch)
+                    if chain.get("error"):
+                        chain = None
+                except Exception:
                     chain = None
-            except Exception:
+            else:
                 chain = None
+                self.journal.append({"type": "helius_budget_skip", "mint": mint, "where": "das_holders", "ts": ts})
             if chain is None:
                 chain = chain_holder_stats(self.rpc, mint, creator_ch)
                 if chain.get("error"):
@@ -1158,6 +1169,8 @@ class Collector:
         if usage and ts - self._usage_last > 300:
             self._usage_last = ts
             self.journal.append({"type": "rpc_usage", "calls": dict(usage), "ts": ts})
+        # garde-fou crédits Helius du jour (mode éco si plafond atteint)
+        self._helius_credit_update(ts)
         curves, failed = fetch_curves_robust(
             self.rpc, mints,
             on_error=lambda exc: self.journal.append({"type": "rpc_batch_error", "error": str(exc), "ts": ts}),
@@ -1364,6 +1377,49 @@ class Collector:
         n += self._backfill_solanatracker(ts)
         return n
 
+    # poids approximatifs en crédits Helius par méthode (getTransaction=1, gSFA=10, gPA=10...)
+    HELIUS_CREDIT_WEIGHTS = {"getTransaction": 1, "getSignaturesForAddress": 10,
+                            "getProgramAccounts": 10, "getAccountInfo": 1, "getMultipleAccounts": 2,
+                            "getTokenLargestAccounts": 1, "getBalance": 1, "getTokenAccountBalance": 1}
+
+    def _helius_credit_update(self, ts: float) -> float:
+        """Accumule les crédits Helius consommés AUJOURD'HUI (diff du compteur d'usage RPC,
+        persisté en meta helius_cr_YYYY-MM-DD). Retourne le total du jour."""
+        import datetime
+        usage = getattr(getattr(self.rpc, "client", None), "usage", None) or {}
+        delta = 0
+        snap = self._usage_snapshot
+        for key, n in usage.items():
+            if "@helius" not in key or "#" in key:
+                continue
+            method = key.split("@")[0]
+            w = self.HELIUS_CREDIT_WEIGHTS.get(method, 1)
+            delta += w * max(0, n - snap.get(key, 0))
+        self._usage_snapshot = dict(usage)
+        if delta <= 0:
+            key = "helius_cr_" + datetime.datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d")
+            try:
+                return float(db.get_meta(self.conn, key) or 0)
+            except Exception:
+                return 0.0
+        key = "helius_cr_" + datetime.datetime.utcfromtimestamp(ts).strftime("%Y-%m-%d")
+        try:
+            cur = float(db.get_meta(self.conn, key) or 0)
+            total = cur + delta
+            db.set_meta(self.conn, key, round(total, 1))
+        except Exception:
+            total = delta
+        if ts - self._helius_cr_last_log > 3600:
+            self._helius_cr_last_log = ts
+            budget = int(getattr(self.s, "helius_daily_budget_credits", 28000))
+            self.journal.append({"type": "helius_credits", "today": round(total, 1),
+                                 "budget": budget, "ts": ts})
+        return total
+
+    def _helius_budget_left(self, ts: float) -> float:
+        budget = float(getattr(self.s, "helius_daily_budget_credits", 28000))
+        return budget - self._helius_credit_update(ts)
+
     def _log_backfill_error(self, exc: Exception, ts: float) -> None:
         """Journalise backfill_error au max 1 fois / 10 min (évite le spam quand l'API est down)."""
         if ts - self._last_backfill_err_log >= 600.0:
@@ -1394,9 +1450,10 @@ class Collector:
     # routé sur alchemy (Helius free 1M/mo réservé au polling).
     DECISION_SIG_LIMIT = 1000  # 1 appel getSignaturesForAddress(limit=1000) à la décision (10 crédits Helius)
     DECISION_TX_BUDGET = 25    # getTransaction sur les 25 plus ANCIENNES + les 25 plus RÉCENTES
-    DECISION_TX_ALL = 200      # collecte 3 (logs per-coin) : à la décision, on traduit JUSQU'À
-                               # 200 signatures non vues (1 crédit/tx). 500 explosait le rate limit
-                               # Helius (429 en rafale, vu en live 08/12) -> 200 + pacing.
+    DECISION_TX_ALL = 100      # collecte 3 (logs per-coin) : à la décision, on traduit JUSQU'À
+                               # 100 signatures non vues (1 crédit/tx). 500 explosait le rate limit
+                               # Helius (429 en rafale, vu en live 08/12) -> 100 + pacing.
+                               # Surchargeable par env DECISION_TX_ALL.
                                # (achat créateur/snipers/bundles + la poussée 6k->12k$ ; le flux WS
                                # trades étant quasi muet, les récentes manqueraient sinon à t0)
 
@@ -1409,6 +1466,10 @@ class Collector:
             await asyncio.sleep(self.TRADE_INTERVAL_S)
             if self._stop.exists():
                 break
+            if self._helius_budget_left(time.time()) <= 0:
+                # mode éco : on saute le cycle (getSignaturesForAddress=10 crédits/coin) —
+                # le flux WS logs continue de fournir les trades gratuitement
+                continue
             try:
                 await asyncio.to_thread(self._poll_trades, time.time())
             except Exception as exc:
@@ -1429,6 +1490,9 @@ class Collector:
         et on traduit TOUTES les signatures non encore vues à t0 (historique complet à t0)."""
         logs_cov = (db.get_meta(self.conn, f"logs_cov_{mint}") == "1"
                     and self.logs_ws is not None and self.logs_ws.connected)
+        budget_skip = self._helius_budget_left(ts) <= 0
+        if budget_skip:
+            self.journal.append({"type": "helius_budget_skip", "mint": mint, "where": "backfill_decision", "ts": ts})
         if logs_cov:
             sigs_meta = [
                 {"signature": s, "slot": sl, "err": None}
@@ -1438,7 +1502,8 @@ class Collector:
             ]
             # Les logs ne poussent qu'à partir de la souscription : on rattrape l'avant-souscription
             # (lancement !) avec 1 appel getSignaturesForAddress(until=plus vieille sig connue).
-            if sigs_meta:
+            # SKIP en mode éco (budget Helius du jour atteint) : 0 crédit, on se contente des logs.
+            if sigs_meta and not budget_skip:
                 try:
                     older = self.rpc.recent_signatures_meta(
                         mint, limit=self.DECISION_SIG_LIMIT, until=sigs_meta[0]["signature"], prefer="helius")
@@ -1446,8 +1511,10 @@ class Collector:
                     sigs_meta = [s for s in older if s.get("signature") not in known] + sigs_meta
                 except Exception as exc:
                     self.journal.append({"type": "backfill_error", "error": str(exc), "ts": ts})
-        else:
+        elif not budget_skip:
             sigs_meta = self.rpc.recent_signatures_meta(mint, limit=self.DECISION_SIG_LIMIT, prefer="helius")
+        else:
+            sigs_meta = []  # mode éco : pas de getSignaturesForAddress payant
         sigs = [s["signature"] for s in sigs_meta if not s.get("err")]  # tx en erreur ignorées
         db.insert_signal(self.conn, mint, ts, "sigs_total", float(len(sigs_meta)))
         slots = [s.get("slot") or 0 for s in sigs_meta]
@@ -1467,7 +1534,9 @@ class Collector:
                 "SELECT 1 FROM trades WHERE signature=? AND mint=?", (s, mint)
             ).fetchone()
         ]
-        if logs_cov:
+        if budget_skip:
+            targets = []  # mode éco : plus de getTransaction payant à la décision
+        elif logs_cov:
             # coin_sigs triées slot ASC (plus anciennes d'abord) : on traduit TOUTES les
             # signatures non vues (historique COMPLET à t0), plafond DECISION_TX_ALL
             targets = new_sigs[: self.DECISION_TX_ALL]
