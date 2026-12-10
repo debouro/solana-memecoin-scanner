@@ -32,27 +32,34 @@ class SolanaTrackerClient:
         items = data if isinstance(data, list) else (data.get("tokens") or data.get("data") or [])
         out = []
         for it in items:
-            mint = it.get("mint") or it.get("address")
+            # schéma observé : [{"token": {"mint": ..., "creation": {"creator": ..., "timestamp": ...},
+            #                                "pools": [{"market": "pumpfun"...}], ...}}]
+            tok = it.get("token") if isinstance(it.get("token"), dict) else it
+            mint = tok.get("mint") or tok.get("address")
             if not mint:
                 continue
-            market = str(it.get("market") or it.get("launchpad") or it.get("pool") or "").lower()
+            pools = tok.get("pools") or []
+            market = str(tok.get("market") or tok.get("launchpad") or "").lower()
+            if not market:
+                market = " ".join(str(p.get("market") or p.get("pool") or p.get("dex") or "") for p in pools).lower()
             if "pump" not in market:
                 continue
-            ts = it.get("created_timestamp") or it.get("createdAt") or it.get("created") or 0
+            creation = tok.get("creation") or {}
+            ts = creation.get("timestamp") or tok.get("created_timestamp") or tok.get("createdAt") or 0
             if isinstance(ts, (int, float)) and ts > 1e11:
                 ts = ts / 1000.0  # ms -> s
             out.append({
                 "mint": mint,
-                "name": it.get("name"),
-                "symbol": it.get("symbol"),
-                "traderPublicKey": it.get("creator") or it.get("deployer") or "",
+                "name": tok.get("name"),
+                "symbol": tok.get("symbol"),
+                "traderPublicKey": creation.get("creator") or tok.get("creator") or tok.get("deployer") or "",
                 "timestamp": ts or time.time(),
                 "pool": "pump",
                 "txType": "create",
                 "source": "solanatracker_backfill",
                 "is_mayhem_mode": bool(
-                    it.get("is_mayhem_mode")
-                    or "mayhem" in str(it.get("curve_type") or it.get("type") or "").lower()
+                    tok.get("is_mayhem_mode")
+                    or "mayhem" in str(tok.get("curve_type") or tok.get("type") or "").lower()
                 ),
             })
         return out

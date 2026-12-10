@@ -329,3 +329,24 @@ def test_st_token_risk_parsing(monkeypatch):
     out = c.token_risk("MINT")
     assert out["score"] == 7.5
     assert out["flags"] == ["LP not burned", "mint auth active"]
+
+
+def test_st_latest_real_schema(monkeypatch):
+    # schéma réel observé : [{"token": {"mint": ..., "creation": {"creator":..., "timestamp":...}, "pools":[{"market":"pumpfun"}]}}]
+    from memebot.sources.solanatracker import SolanaTrackerClient
+    c = SolanaTrackerClient("k")
+    class R:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self):
+            return [{"token": {"name": "X", "symbol": "X", "mint": "M1",
+                               "creation": {"creator": "c1", "timestamp": 1_800_000_000_000},
+                               "pools": [{"market": "pumpfun"}]}},
+                    {"token": {"name": "Y", "symbol": "Y", "mint": "M2",
+                               "creation": {"creator": "c2", "timestamp": 1_800_000_000_000},
+                               "pools": [{"market": "raydium"}]}}]
+    monkeypatch.setattr(c.session, "get", lambda *a, **k: R())
+    evs = c.latest_pumpfun_events(limit=100)
+    assert len(evs) == 1 and evs[0]["mint"] == "M1"
+    assert evs[0]["traderPublicKey"] == "c1"
+    assert evs[0]["timestamp"] == 1_800_000_000.0
