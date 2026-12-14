@@ -441,12 +441,39 @@ class Collector:
                 mcap_usd = float(pair["marketCap"])
                 self.journal.append({"type": "curve_mcap_fallback_dex", "mint": mint,
                                      "mcap_usd": mcap_usd, "ts": ts})
+        prev_mcap = self._last_mcap.get(mint)
         self._last_mcap[mint] = mcap_usd  # pour prioriser le prochain polling (seuils proches)
         if mcap_usd is not None:
             # tampon mcap pour la vitesse "Montée" (fenêtre ~60 s), zéro coût RPC
             self._mcap_hist.setdefault(mint, deque(maxlen=240)).append((ts, mcap_usd))
         self._apply_velocity_filter(mint, ts, mcap_usd)
         triggers = self._tracker(mint).update(ts, mcap_usd)
+        # Filtre fees au palier (ex. 25k) : au franchissement, fees_paid_sol est lu on-chain
+        # (1 getAccountInfo = 1 crédit) ; si fees < max -> statut 'out', le coin n'est plus suivi.
+        tier = float(getattr(self.s, "fees_filter_tier_usd", 0.0) or 0.0)
+        max_sol = float(getattr(self.s, "fees_filter_max_sol", -1.0))
+        if (tier > 0 and max_sol >= 0 and not mayhem and not bc.complete
+                and mcap_usd is not None and prev_mcap is not None and prev_mcap < tier <= mcap_usd):
+            fees = None
+            try:
+                lamports = self.rpc.get_account_lamports(self.rpc.bonding_curve_address(mint))
+                fees = bonding.fees_paid_sol(lamports, bc)
+            except Exception as exc:
+                self.journal.append({"type": "fees_filter_error", "mint": mint, "error": str(exc), "ts": ts})
+            if fees is not None:
+                db.insert_snapshot(self.conn, mint=mint, ts=ts, trigger=f"mcap_{int(tier)}_fees",
+                                   mcap_usd=mcap_usd, price_usd=price_usd, holders=None,
+                                   top10_weight=None, creator_share=None, fees_paid_sol=fees)
+                self.journal.append({"type": "fees_filter", "mint": mint, "fees_paid_sol": fees,
+                                     "tier_usd": tier, "ts": ts})
+                if fees < max_sol:
+                    cur = self.conn.execute("SELECT status FROM coins WHERE mint=?", (mint,)).fetchone()
+                    if cur and cur[0] == "active":
+                        db.set_status(self.conn, mint, "out")
+                        db.set_meta(self.conn, f"out_reason_{mint}",
+                                    f"fees {fees:.2f} SOL < {max_sol} au palier {int(tier)} USD")
+                        self.journal.append({"type": "fees_filter_drop", "mint": mint,
+                                             "fees_paid_sol": fees, "ts": ts})
         creator_row = self.conn.execute("SELECT creator FROM coins WHERE mint=?", (mint,)).fetchone()
         creator = creator_row[0] if creator_row else None
         decision_label = f"mcap_{int(self.s.mcap_thresholds_usd[0])}"

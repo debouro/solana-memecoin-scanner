@@ -152,6 +152,10 @@ class Settings:
     api_alert_down_s: float = _env_float("API_ALERT_DOWN_S", 180.0)
 
     mcap_thresholds_usd: tuple = (12000.0, 15000.0, 20000.0)
+    # Filtre fees au palier 25k : au franchissement, fees_paid_sol (on-chain, 1 crédit) est lu ;
+    # si fees < max -> le coin passe en statut 'out' (plus suivi). 0 = désactivé, -1 = off pour le max.
+    fees_filter_tier_usd: float = _env_float("FEES_FILTER_TIER_USD", 25000.0)
+    fees_filter_max_sol: float = _env_float("FEES_FILTER_MAX_SOL", 10.0)
     snapshot_offsets_s: tuple = (60.0, 120.0, 300.0, 600.0, 1800.0)
     post_migration_offsets_s: tuple = (300.0, 900.0, 3600.0, 21600.0, 86400.0)
     dexscreener_max_addresses: int = 30
